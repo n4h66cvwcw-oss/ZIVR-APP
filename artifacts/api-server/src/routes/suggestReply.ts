@@ -1,5 +1,8 @@
 import { Router } from "express";
 import Anthropic from "@anthropic-ai/sdk";
+import { assessExternalAi } from "../lib/child-ai-access";
+import { logChildAiSkip } from "../lib/child-ai-guard";
+import { getAuthUserId } from "../lib/auth";
 import { logger } from "../lib/logger";
 
 const router = Router();
@@ -17,12 +20,40 @@ type MessageContext = {
 };
 
 router.post("/suggest-reply", async (req, res) => {
-  const { messages, chatName, myName, recipientLanguage } = req.body as {
+  const userId = getAuthUserId(req);
+  if (!userId) {
+    res.status(401).json({ error: "Invalid or missing auth token" });
+    return;
+  }
+  const { messages, chatName, myName, recipientLanguage, chatId } = req.body as {
     messages?: MessageContext[];
     chatName?: string;
     myName?: string;
     recipientLanguage?: string;
+    chatId?: string;
   };
+
+  if (typeof chatId !== "string" || !chatId.trim()) {
+    logChildAiSkip("suggest-reply", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this chat" });
+    return;
+  }
+
+  try {
+    const assessment = await assessExternalAi({
+      requesterId: userId,
+      chatId,
+    });
+    if (!assessment.allow) {
+      logChildAiSkip("suggest-reply", assessment.reason);
+      res.status(403).json({ error: "AI is unavailable for this chat" });
+      return;
+    }
+  } catch {
+    logChildAiSkip("suggest-reply", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this chat" });
+    return;
+  }
 
   if (!messages?.length) {
     res.status(400).json({ error: "messages array is required" });

@@ -7,15 +7,15 @@ import {
   requestApprovalAndNotifyParents,
 } from "../lib/approvals";
 import { getAuthUserId } from "../lib/auth";
+import { blockedAccountSql } from "../lib/child-ai-guard";
 import { checkContentForChild } from "../lib/socket";
-import { messagePushData, sendExpoPush } from "../lib/push";
-import { fanoutChatEvent, fanoutMessage, pushTokensForChat } from "../lib/realtime-bus";
+import { messagePushData, sendChatMessagePushes } from "../lib/push";
+import { chatPushRecipients, fanoutChatEvent, fanoutMessage } from "../lib/realtime-bus";
 import { parseReactionEmoji } from "../lib/reactions";
 import { toggleMessageReaction } from "../lib/reactions-store";
 import type { ServerMessage } from "../lib/socket";
 import {
   mediaJsonParam,
-  messagePreview,
   prepareOutgoingMessage,
   serializeHistoryMessage,
   serializedMessageFromRow,
@@ -234,16 +234,13 @@ router.post("/:chatId/messages", async (req, res) => {
       void checkContentForChild(outgoing.id, chatId, authUserId, outgoing.text).catch(() => {});
     }
     try {
-      const tokens = await pushTokensForChat(chatId, authUserId);
-      if (tokens.length > 0) {
-        await sendExpoPush(
-          tokens,
-          sender?.display_name ?? "New message",
-          messagePreview(outgoing.text, outgoing.type),
-          "default",
-          messagePushData(chatId, outgoing.id),
-        );
-      }
+      await sendChatMessagePushes({
+        recipients: await chatPushRecipients(chatId, authUserId),
+        title: sender?.display_name ?? "New message",
+        text: outgoing.text,
+        type: outgoing.type,
+        data: messagePushData(chatId, outgoing.id),
+      });
     } catch { /* push delivery is retryable by reconnect/history */ }
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
@@ -411,9 +408,14 @@ router.get("/user/:userId", async (req, res) => {
       `SELECT c.id, c.type, c.name, c.description, c.is_e2e AS "isE2e", c.last_message_at,
          (SELECT m.text FROM vm_messages m WHERE m.chat_id = c.id ORDER BY m.created_at DESC LIMIT 1) as last_message,
          (SELECT m.created_at FROM vm_messages m WHERE m.chat_id = c.id ORDER BY m.created_at DESC LIMIT 1) as last_message_time,
+         EXISTS (
+           SELECT 1 FROM vm_chat_members cm_ai
+           JOIN vm_users u_ai ON u_ai.id = cm_ai.user_id
+           WHERE cm_ai.chat_id = c.id AND ${blockedAccountSql("u_ai")}
+         ) AS "hasChildMember",
          (SELECT json_agg(json_build_object(
             'id', u.id, 'displayName', u.display_name, 'avatar', u.avatar, 'isOnline', u.is_online,
-            'accountType', u.account_type, 'profileMode', u.profile_mode, 'ownerUserId', u.owner_user_id
+            'profileMode', u.profile_mode, 'ownerUserId', u.owner_user_id
           ))
           FROM vm_chat_members cm2 JOIN vm_users u ON u.id = cm2.user_id WHERE cm2.chat_id = c.id) as members
        FROM vm_chats c
