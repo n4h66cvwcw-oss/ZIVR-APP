@@ -126,7 +126,7 @@ export default function Slide6Calling() {
               textWrap: "pretty",
             }}
           >
-            Crystal-clear calls, built right in. No third-party app switching required.
+            Voice and video calling isn't built yet. The Calls screen is a local preview.
           </p>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "2vh" }}>
@@ -141,8 +141,8 @@ export default function Slide6Calling() {
                 }}
               />
               <div>
-                <div style={{ fontSize: "1.15vw", fontWeight: 600 }}>Full voice and video within the app</div>
-                <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300, marginTop: "0.3vh" }}>No redirects, no third-party apps</div>
+                <div style={{ fontSize: "1.15vw", fontWeight: 600 }}>Calling isn't built yet</div>
+                <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300, marginTop: "0.3vh" }}>The Calls screen is a local preview</div>
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "1.2vw" }}>
@@ -156,8 +156,8 @@ export default function Slide6Calling() {
                 }}
               />
               <div>
-                <div style={{ fontSize: "1.15vw", fontWeight: 600 }}>All calls encrypted end-to-end</div>
-                <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300, marginTop: "0.3vh" }}>Same AES-256 standard as messages</div>
+                <div style={{ fontSize: "1.15vw", fontWeight: 600 }}>No live calls</div>
+                <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300, marginTop: "0.3vh" }}>This screen does not place a call</div>
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "1.2vw" }}>
@@ -209,7 +209,7 @@ export default function Slide6Calling() {
               &#128222;
             </div>
             <div style={{ fontSize: "1.3vw", fontWeight: 700 }}>Voice Call</div>
-            <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300 }}>HD audio, end-to-end encrypted</div>
+            <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300 }}>Calling isn't built yet</div>
           </div>
           <div
             style={{
@@ -241,7 +241,7 @@ export default function Slide6Calling() {
               &#127909;
             </div>
             <div style={{ fontSize: "1.3vw", fontWeight: 700 }}>Video Call</div>
-            <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300 }}>Full video, no app switching</div>
+            <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300 }}>Local preview only</div>
           </div>
         </div>
       </div>

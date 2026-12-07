@@ -31,7 +31,7 @@ import { Avatar } from "@/components/Avatar";
 type Tab = "contacts" | "find" | "invite";
 
 const INVITE_MSG = (senderName: string) =>
-  `Hey! I've been using ZIVR — it has real-time messaging, music messages, E2E encryption, and more. Come chat with me!\n\nDownload ZIVR and look up @${senderName || "me"} to connect.`;
+  `Hey! I've been using ZIVR — it has real-time messaging, music messages, and more. Come chat with me!\n\nDownload ZIVR and look up @${senderName || "me"} to connect.`;
 
 export default function NewChatScreen() {
   const colorScheme = useColorScheme();
