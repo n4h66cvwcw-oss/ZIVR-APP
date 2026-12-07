@@ -15,6 +15,8 @@ import subProfilesRouter from "./sub-profiles";
 import agentRouter from "./agent";
 import gptActionsRouter from "./gpt-actions";
 import calendarProposalsRouter from "./calendar-proposals";
+import safetyRouter from "./safety";
+import adminRouter from "./admin";
 
 const router: IRouter = Router();
 
@@ -34,5 +36,7 @@ router.use("/v1/sub-profiles", subProfilesRouter);
 router.use("/v1/agent", agentRouter);
 router.use("/v1/gpt-actions", gptActionsRouter);
 router.use("/v1/calendar/proposals", calendarProposalsRouter);
+router.use(safetyRouter);
+router.use("/admin", adminRouter);
 
 export default router;

@@ -36,6 +36,7 @@ router.get("/chats/:chatId/export", async (req, res) => {
          FROM vm_messages m
          LEFT JOIN vm_users u ON u.id = m.sender_id
         WHERE m.chat_id = $1
+          AND m.deleted_at IS NULL
         ORDER BY m.created_at ASC`,
       [chatId]
     );

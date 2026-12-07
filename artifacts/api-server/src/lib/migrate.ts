@@ -401,4 +401,67 @@ export async function migrate(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_vm_calendar_proposals_chat
       ON vm_calendar_proposals (chat_id, created_at DESC)
   `);
+
+
+  // App Store Guideline 1.2: user-level block, distinct from parental contact approval.
+  await query(`
+    CREATE TABLE IF NOT EXISTS user_blocks (
+      blocker_id UUID NOT NULL REFERENCES vm_users(id) ON DELETE CASCADE,
+      blocked_id UUID NOT NULL REFERENCES vm_users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
+      PRIMARY KEY (blocker_id, blocked_id),
+      CHECK (blocker_id <> blocked_id)
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked ON user_blocks (blocked_id)`);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS content_reports (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      reporter_id UUID NOT NULL REFERENCES vm_users(id) ON DELETE CASCADE,
+      reported_user_id UUID NOT NULL REFERENCES vm_users(id) ON DELETE CASCADE,
+      message_id UUID REFERENCES vm_messages(id) ON DELETE SET NULL,
+      chat_id UUID REFERENCES vm_chats(id) ON DELETE SET NULL,
+      reason TEXT NOT NULL CHECK (reason IN ('spam', 'harassment', 'inappropriate', 'csam', 'other')),
+      details TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'actioned')),
+      created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_content_reports_status ON content_reports (status, created_at DESC)`);
+  await query(`ALTER TABLE content_reports DROP CONSTRAINT IF EXISTS content_reports_reason_check`);
+  await query(`
+    ALTER TABLE content_reports
+      ADD CONSTRAINT content_reports_reason_check
+      CHECK (reason IN ('spam', 'harassment', 'inappropriate', 'csam', 'other'))
+  `);
+
+  // csam_evidence keeps a copy of reported child-sexual-abuse material.
+  // message_id, chat_id, and sender_id are snapshots with no foreign key, so
+  // they survive deletion. The *_ref columns are live links with ON DELETE
+  // SET NULL so self-service account deletion succeeds and cannot erase the
+  // row. Access is database-level only, for legal counsel and law-enforcement
+  // requests. No API route reads this table. Inserting a row does not file a
+  // NCMEC / CyberTipline report.
+  await query(`
+    CREATE TABLE IF NOT EXISTS csam_evidence (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      message_id UUID,
+      chat_id UUID,
+      sender_id UUID,
+      body TEXT,
+      media_ref TEXT,
+      message_created_at BIGINT,
+      reported_at BIGINT NOT NULL,
+      created_at BIGINT NOT NULL,
+      sender_user_id UUID REFERENCES vm_users(id) ON DELETE SET NULL,
+      message_ref UUID REFERENCES vm_messages(id) ON DELETE SET NULL,
+      chat_ref UUID REFERENCES vm_chats(id) ON DELETE SET NULL
+    )
+  `);
+
+  await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT false`);
+  await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT false`);
+  await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS banned_at BIGINT`);
+  await query(`ALTER TABLE vm_messages ADD COLUMN IF NOT EXISTS deleted_at BIGINT`);
 }
