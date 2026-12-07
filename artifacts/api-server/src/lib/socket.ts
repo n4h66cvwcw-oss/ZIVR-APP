@@ -2,7 +2,7 @@ import { Server as HttpServer } from "http";
 import { Server as SocketServer, Socket } from "socket.io";
 import { query, queryOne } from "./db";
 import { sendExpoPush } from "./push";
-import { verifyToken } from "./auth";
+import { userStillExists, verifyToken } from "./auth";
 import {
   checkDirectContactAllowed,
   checkGroupContactsAllowed,
@@ -330,7 +330,10 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
       // Identity must be proven by the signed token from the socket handshake —
       // a client cannot join as an arbitrary user id.
       const tokenUserId = verifyToken(socket.handshake.auth?.["token"] as string | undefined);
-      if (!tokenUserId || tokenUserId !== userId) {
+      // The HMAC still verifies after the account row is deleted. A deleted
+      // user must not be able to join.
+      const accountLive = tokenUserId ? await userStillExists(tokenUserId).catch(() => false) : false;
+      if (!tokenUserId || tokenUserId !== userId || !accountLive) {
         // A connection that was previously joined must not retain its old
         // identity after a forged re-join attempt.
         currentUserId = null;

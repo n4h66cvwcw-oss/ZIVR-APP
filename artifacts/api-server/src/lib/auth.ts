@@ -1,5 +1,8 @@
 import crypto from "crypto";
 import type { Request } from "express";
+import { queryOne } from "./db";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const SECRET = process.env["SESSION_SECRET"];
 if (!SECRET) {
@@ -32,8 +35,24 @@ export function verifyToken(token: string | undefined | null): string | null {
   return userId;
 }
 
-/** Derive the authenticated user id from a request's X-Auth-Token header. */
-export function getAuthUserId(req: Request): string | null {
-  const header = req.header("x-auth-token");
-  return verifyToken(header);
+/**
+ * True when `vm_users` still has this id.
+ * HMAC tokens stay valid after a delete (they are a pure signature of the id).
+ * Authenticated routes must treat a missing row as signed out.
+ */
+export async function userStillExists(userId: string): Promise<boolean> {
+  if (!UUID_PATTERN.test(userId)) return false;
+  const row = await queryOne<{ id: string }>(`SELECT id FROM vm_users WHERE id = $1`, [userId]);
+  return row !== null;
+}
+
+/**
+ * Derive the authenticated user id from a request's X-Auth-Token header.
+ * Returns null when the signature is bad OR the user row is already gone.
+ */
+export async function getAuthUserId(req: Request): Promise<string | null> {
+  const userId = verifyToken(req.header("x-auth-token"));
+  if (!userId) return null;
+  if (!(await userStillExists(userId))) return null;
+  return userId;
 }

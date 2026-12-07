@@ -33,6 +33,7 @@ import { ContactCardWidget } from "@/components/ContactCardWidget";
 import { EmojiPickerModal } from "@/components/EmojiPickerModal";
 import { NOTIFICATION_SOUNDS, getSoundLabel } from "@/utils/notifications";
 import { LANGUAGES, getLanguageByCode } from "@/utils/languages";
+import { deletionBlockedByChildren, type LinkedChild } from "@/utils/account-deletion";
 
 const GUARD_TYPES: { type: CaptureGuardType; icon: string; label: string }[] = [
   { type: "ai_gradient", icon: "color-palette",    label: "AI Background" },
@@ -46,8 +47,8 @@ export default function ProfileScreen() {
   const isDark = colorScheme === "dark";
   const colors = isDark ? Colors.dark : Colors.light;
   const insets = useSafeAreaInsets();
-  const { profile, updateProfile } = useProfile();
-  const { serverUserId, updateServerProfile, previousUserId, switchBackToPreviousUser, fetchRecoveryEmail, updateRecoveryEmail } = useServer();
+  const { profile, updateProfile, resetProfile } = useProfile();
+  const { serverUserId, updateServerProfile, previousUserId, switchBackToPreviousUser, fetchRecoveryEmail, updateRecoveryEmail, deleteAccount, signOut } = useServer();
   const { isParentMode, children, setParentMode, loadChildren } = useParental();
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [status, setStatus] = useState(profile.statusMessage);
@@ -59,6 +60,13 @@ export default function ProfileScreen() {
   const [savedRecoveryEmail, setSavedRecoveryEmail] = useState("");
   const [savingRecoveryEmail, setSavingRecoveryEmail] = useState(false);
   const [recoveryEmailStatus, setRecoveryEmailStatus] = useState<{ text: string; isError: boolean } | null>(null);
+  const [deleteStep, setDeleteStep] = useState<null | "warn" | "confirm">(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteRecoveryCode, setDeleteRecoveryCode] = useState("");
+  const [deleteChildAccounts, setDeleteChildAccounts] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [serverChildren, setServerChildren] = useState<LinkedChild[] | null>(null);
 
   useEffect(() => {
     if (!serverUserId) return;
@@ -88,6 +96,80 @@ export default function ProfileScreen() {
       setRecoveryEmailStatus({ text: "Recovery email saved.", isError: false });
     } else {
       setRecoveryEmailStatus({ text: "Couldn't save recovery email. Try again later.", isError: true });
+    }
+  }
+
+  const linkedChildren: LinkedChild[] = serverChildren ?? children.map((child) => ({
+    id: child.id,
+    displayName: child.displayName,
+    username: child.username,
+  }));
+
+  function openDeleteAccount() {
+    setDeleteConfirmation("");
+    setDeleteRecoveryCode("");
+    setDeleteChildAccounts(false);
+    setDeleteError(null);
+    setServerChildren(null);
+    setDeleteStep("warn");
+    void loadChildren();
+  }
+
+  async function leaveForOnboarding() {
+    await resetProfile();
+    router.replace("/onboarding");
+  }
+
+  function handleSignOut() {
+    Alert.alert(
+      "Sign out?",
+      "This removes the account from this device. Your ZIVR account stays and can be recovered with your recovery code.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Sign out",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              try {
+                await signOut();
+                await leaveForOnboarding();
+              } catch {
+                Alert.alert("Couldn't sign out", "Your account is still on this device.");
+              }
+            })();
+          },
+        },
+      ],
+    );
+  }
+
+  async function handleConfirmDelete() {
+    if (deletingAccount) return;
+    if (deletionBlockedByChildren(linkedChildren.length, deleteChildAccounts)) {
+      setDeleteError("Turn on deletion of these child accounts, or cancel.");
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteError(null);
+    try {
+      const result = await deleteAccount({
+        confirmation: deleteConfirmation,
+        recoveryCode: deleteRecoveryCode,
+        deleteChildAccounts,
+        username: profile.username,
+      });
+      if (!result.ok) {
+        if (result.children?.length) setServerChildren(result.children);
+        setDeleteError(result.error);
+        return;
+      }
+      setDeleteStep(null);
+      await leaveForOnboarding();
+    } catch {
+      setDeleteError("Couldn't delete your account. Nothing on this device was removed.");
+    } finally {
+      setDeletingAccount(false);
     }
   }
 
@@ -574,6 +656,38 @@ export default function ProfileScreen() {
           <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
             Restore your ZIVR account on this device using the recovery code you saved when you joined. Use this if messages fail with a session that needs recovery. This does not sign you out.
           </Text>
+          {serverUserId ? (
+            <>
+              <Pressable
+                onPress={handleSignOut}
+                accessibilityRole="button"
+                accessibilityLabel="Sign out"
+                style={({ pressed }) => [styles.field, { borderBottomColor: colors.border, opacity: pressed ? 0.7 : 1 }]}
+              >
+                <Ionicons name="log-out-outline" size={18} color={colors.textSecondary} />
+                <Text style={[styles.fieldLabel, { color: colors.text, width: "auto", flex: 1 }]}>
+                  Sign out
+                </Text>
+              </Pressable>
+              <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
+                Removes this account from this device. Your ZIVR account stays and can be recovered with your recovery code.
+              </Text>
+              <Pressable
+                onPress={openDeleteAccount}
+                accessibilityRole="button"
+                accessibilityLabel="Delete account"
+                style={({ pressed }) => [styles.field, { borderBottomColor: "transparent", opacity: pressed ? 0.7 : 1 }]}
+              >
+                <Ionicons name="trash-outline" size={18} color="#FF453A" />
+                <Text style={[styles.fieldLabel, { color: "#FF453A", width: "auto", flex: 1 }]}>
+                  Delete account
+                </Text>
+              </Pressable>
+              <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
+                Permanently delete your account and personal data.
+              </Text>
+            </>
+          ) : null}
         </View>
       </ScrollView>
 
@@ -623,6 +737,111 @@ export default function ProfileScreen() {
                   </Pressable>
                 );
               })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal visible={deleteStep !== null} animationType="slide" presentationStyle="pageSheet" transparent>
+        <Pressable style={styles.soundPickerOverlay} onPress={() => { if (!deletingAccount) setDeleteStep(null); }}>
+          <Pressable style={[styles.soundPickerSheet, { backgroundColor: colors.surface }]}>
+            <View style={[styles.soundPickerHandle, { backgroundColor: colors.border }]} />
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 520 }}>
+              {deleteStep === "warn" ? (
+                <>
+                  <Text style={[styles.soundPickerTitle, { color: colors.text }]}>Delete account</Text>
+                  <Text style={[styles.sectionSubtitle, { color: colors.textSecondary, marginTop: 0 }]}>
+                    This permanently deletes your ZIVR account. Your profile, cloud backups, push registration, and any agent sub-profiles are removed. Group chats other people are in stay up, with your messages cleared and your name removed. This cannot be undone.
+                  </Text>
+                  <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
+                    If you have linked child accounts, you will be asked before those are deleted.
+                  </Text>
+                  <Pressable
+                    onPress={() => setDeleteStep("confirm")}
+                    accessibilityRole="button"
+                    accessibilityLabel="Continue to confirm account deletion"
+                    style={({ pressed }) => [styles.deleteButton, { backgroundColor: "#FF453A", opacity: pressed ? 0.8 : 1 }]}
+                  >
+                    <Text style={styles.deleteButtonText}>Continue</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  <Text style={[styles.soundPickerTitle, { color: colors.text }]}>Confirm deletion</Text>
+                  <Text style={[styles.sectionSubtitle, { color: colors.textSecondary, marginTop: 0 }]}>
+                    Type DELETE to confirm. If you saved a recovery code, enter that too.
+                  </Text>
+                  {linkedChildren.length > 0 ? (
+                    <View style={{ gap: 8, marginBottom: 8 }}>
+                      <Text style={[styles.fieldLabel, { color: colors.text, width: "auto" }]}>
+                        These child accounts are linked to you
+                      </Text>
+                      {linkedChildren.map((child) => (
+                        <Text key={child.id} style={[styles.sectionSubtitle, { color: colors.textSecondary, marginTop: 0 }]}>
+                          {child.displayName}{child.username ? ` (@${child.username})` : ""}
+                        </Text>
+                      ))}
+                      <View style={[styles.field, { borderBottomColor: "transparent" }]}>
+                        <Text style={[styles.fieldLabel, { color: colors.text, width: "auto", flex: 1 }]}>
+                          Also delete these child accounts
+                        </Text>
+                        <Switch
+                          value={deleteChildAccounts}
+                          onValueChange={setDeleteChildAccounts}
+                          trackColor={{ false: colors.border, true: "#FF453A" }}
+                          thumbColor="#fff"
+                          accessibilityLabel="Also delete these child accounts"
+                        />
+                      </View>
+                    </View>
+                  ) : null}
+                  <TextInput
+                    value={deleteConfirmation}
+                    onChangeText={setDeleteConfirmation}
+                    placeholder="Type DELETE"
+                    placeholderTextColor={colors.textTertiary}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    editable={!deletingAccount}
+                    style={[styles.deleteInput, { color: colors.text, borderColor: colors.border }]}
+                    accessibilityLabel="Type DELETE"
+                  />
+                  <TextInput
+                    value={deleteRecoveryCode}
+                    onChangeText={setDeleteRecoveryCode}
+                    placeholder="Recovery code"
+                    placeholderTextColor={colors.textTertiary}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!deletingAccount}
+                    style={[styles.deleteInput, { color: colors.text, borderColor: colors.border }]}
+                    accessibilityLabel="Recovery code"
+                  />
+                  {deleteError ? (
+                    <Text style={[styles.sectionSubtitle, { color: "#FF453A" }]}>{deleteError}</Text>
+                  ) : null}
+                  <Pressable
+                    onPress={() => { void handleConfirmDelete(); }}
+                    disabled={deletingAccount || deletionBlockedByChildren(linkedChildren.length, deleteChildAccounts)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Confirm delete account"
+                    style={({ pressed }) => [styles.deleteButton, {
+                      backgroundColor: "#FF453A",
+                      opacity: pressed || deletingAccount || deletionBlockedByChildren(linkedChildren.length, deleteChildAccounts) ? 0.5 : 1,
+                    }]}
+                  >
+                    <Text style={styles.deleteButtonText}>{deletingAccount ? "Deleting…" : "Delete account"}</Text>
+                  </Pressable>
+                </>
+              )}
+              <Pressable
+                onPress={() => { if (!deletingAccount) setDeleteStep(null); }}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel account deletion"
+                style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1, paddingVertical: 12 }]}
+              >
+                <Text style={[styles.soundLabel, { color: colors.textSecondary, textAlign: "center" }]}>Cancel</Text>
+              </Pressable>
             </ScrollView>
           </Pressable>
         </Pressable>
@@ -854,4 +1073,24 @@ const styles = StyleSheet.create({
   },
   soundLabel: { fontSize: 15, fontFamily: "Inter_500Medium" },
   soundDesc: { fontSize: 12, fontFamily: "Inter_400Regular", marginTop: 1 },
+  deleteInput: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 16,
+    fontFamily: "Inter_400Regular",
+    marginBottom: 10,
+  },
+  deleteButton: {
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: 8,
+  },
+  deleteButtonText: {
+    color: "#FFF",
+    fontSize: 16,
+    fontFamily: "Inter_600SemiBold",
+  },
 });

@@ -23,8 +23,8 @@ type GroupRow = {
   member_count: number;
 };
 
-function auth(req: Request, res: Response): string | null {
-  const userId = getAuthUserId(req);
+async function auth(req: Request, res: Response): Promise<string | null> {
+  const userId = await getAuthUserId(req);
   if (!userId) {
     res.status(401).json({ error: "Invalid or missing auth token" });
     return null;
@@ -147,7 +147,7 @@ async function enforceGroupContacts(memberIds: string[]): Promise<{ allowed: boo
 }
 
 router.post("/groups", async (req, res) => {
-  const creatorId = auth(req, res);
+  const creatorId = await auth(req, res);
   if (!creatorId) return;
   try {
     const { name, description, anonymous = false, memberIds } = req.body as {
@@ -210,7 +210,7 @@ router.post("/groups", async (req, res) => {
 });
 
 router.get("/groups", async (req, res) => {
-  const userId = auth(req, res);
+  const userId = await auth(req, res);
   if (!userId) return;
   try {
     const groups = await query<GroupRow>(
@@ -231,7 +231,7 @@ router.get("/groups", async (req, res) => {
 });
 
 router.get("/groups/:groupId", async (req, res) => {
-  const userId = auth(req, res);
+  const userId = await auth(req, res);
   if (!userId) return;
   try {
     const group = await loadGroup(req.params.groupId, userId);
@@ -243,7 +243,7 @@ router.get("/groups/:groupId", async (req, res) => {
 });
 
 router.get("/groups/:groupId/broadcasts", async (req, res) => {
-  const userId = auth(req, res);
+  const userId = await auth(req, res);
   if (!userId) return;
   try {
     const group = await loadGroup(req.params.groupId, userId);
@@ -264,7 +264,7 @@ router.get("/groups/:groupId/broadcasts", async (req, res) => {
 });
 
 router.post("/groups/:groupId/broadcasts", async (req, res) => {
-  const creatorId = auth(req, res);
+  const creatorId = await auth(req, res);
   if (!creatorId) return;
   try {
     const group = await loadGroup(req.params.groupId, creatorId);
@@ -321,7 +321,7 @@ router.post("/groups/:groupId/broadcasts", async (req, res) => {
 });
 
 router.get("/broadcasts", async (req, res) => {
-  const userId = auth(req, res);
+  const userId = await auth(req, res);
   if (!userId) return;
   try {
     const rows = await query<{ id: string }>(
@@ -341,7 +341,7 @@ router.get("/broadcasts", async (req, res) => {
 });
 
 router.get("/broadcasts/:broadcastId", async (req, res) => {
-  const userId = auth(req, res);
+  const userId = await auth(req, res);
   if (!userId) return;
   try {
     const broadcast = await loadBroadcast(req.params.broadcastId, userId);
@@ -353,7 +353,7 @@ router.get("/broadcasts/:broadcastId", async (req, res) => {
 });
 
 router.post("/broadcasts/:broadcastId/replies", async (req, res) => {
-  const memberId = auth(req, res);
+  const memberId = await auth(req, res);
   if (!memberId) return;
   try {
     const broadcast = await queryOne<{ id: string; group_id: string; creator_id: string }>(
@@ -430,7 +430,7 @@ router.post("/broadcasts/:broadcastId/replies", async (req, res) => {
 });
 
 router.post("/broadcasts/:broadcastId/read", async (req, res) => {
-  const userId = auth(req, res);
+  const userId = await auth(req, res);
   if (!userId) return;
   try {
     const broadcast = await queryOne<{ creator_id: string }>(

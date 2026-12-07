@@ -18,6 +18,12 @@ import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
 import {
+  clearStoredAccountData,
+  performAccountDeletion,
+  SECURE_SERVER_IDENTITY_KEY,
+  type AccountDeletionResult,
+} from "@/utils/account-deletion";
+import {
   SESSION_INVALID_MESSAGE,
   pickRehydratedAuthToken,
   resolveServerIdentity,
@@ -254,6 +260,18 @@ interface ServerContextValue {
   previousUserId: string | null;
   /** Restore the identity that was active before the last switchActiveUser. */
   switchBackToPreviousUser: () => Promise<boolean>;
+  /**
+   * Permanently delete the signed-in account. Local data is cleared only after
+   * the server returns 2xx.
+   */
+  deleteAccount: (input: {
+    confirmation: string;
+    recoveryCode?: string;
+    deleteChildAccounts?: boolean;
+    username?: string | null;
+  }) => Promise<AccountDeletionResult>;
+  /** Remove this device's session. The account stays on the server. */
+  signOut: () => Promise<void>;
   createServerGroupChat: (myUserId: string, name: string, memberIds: string[]) => Promise<GroupChatResult>;
   fetchMessages: (chatId: string, before?: number) => Promise<ServerMessage[]>;
   sendServerMessage: (
@@ -317,9 +335,8 @@ const ServerContext = createContext<ServerContextValue | null>(null);
 const SERVER_USER_KEY = "@zivr_server_user_id";
 
 const SERVER_TOKEN_KEY = "@zivr_server_auth_token";
-// Stored in the OS credential store so an authenticated account can be
-// recovered after app-local AsyncStorage is cleared by a reinstall.
-const SECURE_SERVER_IDENTITY_KEY = "@zivr_server_identity";
+// SECURE_SERVER_IDENTITY_KEY lives in account-deletion.ts so sign-out and
+// account deletion clear the same OS credential-store record.
 // The identity that was active before the last account switch (parent handoff)
 const PREVIOUS_IDENTITY_KEY = "@zivr_previous_identity";
 const PRODUCTION_API = "https://echo-stream.replit.app/api";
@@ -1108,6 +1125,59 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [updateProfile]);
 
+  const forgetLocalSession = useCallback(async () => {
+    const userId = serverUserIdRef.current;
+    const secureStore = Platform.OS === "web"
+      ? undefined
+      : { deleteItem: (key: string) => SecureStore.deleteItemAsync(key) };
+    await clearStoredAccountData(AsyncStorage, userId, secureStore);
+    authTokenRef.current = null;
+    cachedAuthToken = null;
+    serverUserIdRef.current = null;
+    outboxRef.current = [];
+    outboxInFlightRef.current.clear();
+    setServerUserId(null);
+    setPreviousUserId(null);
+    setRecoveryCodeToSave(null);
+    setRecoveryCodeNeedsReplacement(false);
+    resetRealtimeAnchors();
+    teardownSocket();
+  }, []);
+
+  const deleteAccount = useCallback(async (input: {
+    confirmation: string;
+    recoveryCode?: string;
+    deleteChildAccounts?: boolean;
+    username?: string | null;
+  }): Promise<AccountDeletionResult> => {
+    const userId = serverUserIdRef.current;
+    const authToken = authTokenRef.current;
+    if (!userId || !authToken) {
+      return { ok: false, cleared: false, status: 401, error: "You are not signed in." };
+    }
+    const result = await performAccountDeletion({
+      apiBase: getApiBase(),
+      userId,
+      authToken,
+      confirmation: input.confirmation,
+      recoveryCode: input.recoveryCode,
+      deleteChildAccounts: input.deleteChildAccounts,
+      username: input.username,
+    }, {
+      fetch: globalThis.fetch.bind(globalThis),
+      storage: AsyncStorage,
+      secureStore: Platform.OS === "web"
+        ? undefined
+        : { deleteItem: (key: string) => SecureStore.deleteItemAsync(key) },
+    });
+    if (result.ok) await forgetLocalSession();
+    return result;
+  }, [forgetLocalSession]);
+
+  const signOut = useCallback(async () => {
+    await forgetLocalSession();
+  }, [forgetLocalSession]);
+
   const onContactRequest = useCallback((handler: ContactRequestHandler) => {
     contactRequestHandlers.current.add(handler);
     return () => { contactRequestHandlers.current.delete(handler); };
@@ -1784,6 +1854,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         switchActiveUser,
         previousUserId,
         switchBackToPreviousUser,
+        deleteAccount,
+        signOut,
         createServerGroupChat,
         fetchMessages,
         sendServerMessage,
