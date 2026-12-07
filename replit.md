@@ -7,7 +7,7 @@ ZIVR is a feature-rich iOS-style messaging app with unique innovations:
 3. **Skin Store** — 3-tab (Store/AI Lab/My Skins) with ZivCoin purchases, AI-generated skins, gradient chat/bubble theming
 
 ### Key Features
-- End-to-end AES-256 encryption (via crypto-js) per chat — encrypted on device, stored ciphertext in AsyncStorage
+- Optional on-device lock (CryptoJS AES) for message text in local storage. It does not cover messages stored on the server.
 - Per-chat passcode lock (4-6 digit PIN) with hint and recovery email option
 - Encrypted chats show no message preview on the main list ("🔐 Encrypted message")
 - Export any chat thread to PDF (expo-print + expo-sharing) with full dates/times

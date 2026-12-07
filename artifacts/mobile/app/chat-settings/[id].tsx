@@ -241,8 +241,8 @@ export default function ChatSettingsScreen() {
   const handleToggleEncryption = async () => {
     if (chat.isEncrypted) {
       Alert.alert(
-        "Disable Encryption",
-        "Messages will be stored as plain text. Existing messages will be decrypted.",
+        "Remove device lock",
+        "Message text on this device will be stored as plain text.",
         [
           { text: "Cancel", style: "cancel" },
           {
@@ -260,12 +260,12 @@ export default function ChatSettingsScreen() {
         await enableChatEncryption(id);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         Alert.alert(
-          "🔐 Encryption Enabled",
-          "All messages in this chat are now end-to-end encrypted. The encryption key is stored locally on your device.",
+          "Chat locked",
+          "This chat is now locked on this device.",
           [{ text: "Got it" }]
         );
       } catch (e: any) {
-        Alert.alert("Encryption Error", e?.message || "Could not enable encryption. Please try again.");
+        Alert.alert("Could not lock this chat", e?.message || "Could not lock this chat. Please try again.");
       }
     }
   };
@@ -497,8 +497,8 @@ export default function ChatSettingsScreen() {
 
         <SettingRow
           icon="lock-closed-outline"
-          label="End-to-End Encryption"
-          subtitle={chat.isEncrypted ? "Messages are encrypted on device" : "Enable AES-256 encryption"}
+          label="Lock chat on this device"
+          subtitle={chat.isEncrypted ? "Locked on this device" : "Lock message text stored on this device"}
           colors={colors}
           right={
             <Switch
