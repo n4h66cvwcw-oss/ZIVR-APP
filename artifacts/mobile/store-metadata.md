@@ -116,7 +116,7 @@ https://YOUR_DEPLOYED_DOMAIN/zivr-website/
 ---
 
 ## What to Fill In Before Submission
-- [ ] Replace `YOUR_DEPLOYED_DOMAIN` with the actual Replit `.replit.app` domain once deployed
+- [ ] Replace `YOUR_DEPLOYED_DOMAIN` with the production site host once deployed
 - [ ] Replace `YOUR_APPLE_ID`, `YOUR_APP_STORE_CONNECT_APP_ID`, `YOUR_APPLE_TEAM_ID` in `eas.json`
 - [ ] Replace `YOUR_EAS_PROJECT_ID` in `app.json` (get from `eas project:create`)
 - [ ] Create `google-services.json` from Firebase console (for Android FCM push notifications)

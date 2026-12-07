@@ -30,7 +30,10 @@
         "NSContactsUsageDescription": "ZIVR uses your contacts to find friends who are already on the app and to invite others.",
         "NSFaceIDUsageDescription": "ZIVR uses Face ID to unlock passcode-protected chats.",
         "UIBackgroundModes": ["audio", "fetch", "remote-notification"],
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        }
       },
       "entitlements": {
         "aps-environment": "production"
@@ -41,6 +44,7 @@
     },
     "android": {
       "package": "com.zivr.app",
+      "usesCleartextTraffic": false,
       "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",
@@ -63,12 +67,7 @@
       "favicon": "./assets/images/icon.png"
     },
     "plugins": [
-      [
-        "expo-router",
-        {
-          "origin": "https://replit.com/"
-        }
-      ],
+      "expo-router",
       "expo-font",
       "expo-web-browser",
       [

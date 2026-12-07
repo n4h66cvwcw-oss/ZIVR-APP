@@ -16,11 +16,13 @@
     },
     "preview": {
       "distribution": "internal",
+      "channel": "preview",
       "ios": {
         "simulator": false
       },
       "env": {
-        "APP_ENV": "preview"
+        "APP_ENV": "preview",
+        "EXPO_PUBLIC_API_ORIGIN": "https://api.zivrapp.com"
       }
     },
     "production": {
@@ -28,23 +30,14 @@
       "distribution": "store",
       "channel": "production",
       "env": {
-        "APP_ENV": "production"
+        "APP_ENV": "production",
+        "EXPO_PUBLIC_API_ORIGIN": "https://api.zivrapp.com"
       },
       "ios": {
         "resourceClass": "m-medium"
       },
       "android": {
         "buildType": "apk"
-      }
-    },
-    "preview": {
-      "distribution": "internal",
-      "channel": "preview",
-      "ios": {
-        "simulator": false
-      },
-      "env": {
-        "APP_ENV": "preview"
       }
     }
   },

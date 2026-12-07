@@ -17,6 +17,7 @@ import {
 import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
+import { EndpointConfigError, requireConfiguredEndpoints } from "@/utils/endpoint-config";
 import {
   SESSION_INVALID_MESSAGE,
   pickRehydratedAuthToken,
@@ -101,6 +102,8 @@ export type ServerChat = {
   description: string | null;
   lastMessageAt: number | null;
   members: Array<{ id: string; displayName: string; avatar: string | null; isOnline: boolean }>;
+  /** True when any member is a child or has an unknown account type. */
+  hasChildMember?: boolean;
 };
 
 export type ServerCheckInReply = {
@@ -289,12 +292,13 @@ interface ServerContextValue {
   onTyping: (handler: (data: { chatId: string; userId: string; name: string; typing: boolean; emoji?: string }) => void) => () => void;
   emitChatRead: (chatId: string, userId: string) => void;
   onReadReceipt: (handler: ReadReceiptHandler) => () => void;
-  translateMessage: (text: string, targetLanguage: string, sourceLanguage?: string) => Promise<string>;
+  translateMessage: (text: string, targetLanguage: string, sourceLanguage?: string, chatId?: string) => Promise<string>;
   getSuggestedReply: (opts: {
     messages: Array<{ sender: "me" | "them"; senderName?: string; text: string }>;
     chatName?: string;
     myName?: string;
     recipientLanguage?: string;
+    chatId?: string;
   }) => Promise<string>;
   exportServerChatAsText: (chatId: string) => Promise<string | null>;
   exportServerChat: (chatId: string) => Promise<{
@@ -303,6 +307,7 @@ interface ServerContextValue {
   } | null>;
   summarizeChatForExport: (opts: {
     chatName?: string;
+    chatId?: string;
     format: "summary" | "bullets";
     messages: Array<{ senderName?: string; text: string; timestamp?: number }>;
   }) => Promise<{ appendix: string; sourceTruncated: boolean } | null>;
@@ -322,7 +327,6 @@ const SERVER_TOKEN_KEY = "@zivr_server_auth_token";
 const SECURE_SERVER_IDENTITY_KEY = "@zivr_server_identity";
 // The identity that was active before the last account switch (parent handoff)
 const PREVIOUS_IDENTITY_KEY = "@zivr_previous_identity";
-const PRODUCTION_API = "https://echo-stream.replit.app/api";
 const REGISTRATION_TIMEOUT_MS = 15_000;
 
 async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
@@ -336,17 +340,11 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
 }
 
 function getApiBase(): string {
-  const override = process.env["EXPO_PUBLIC_API_URL"];
-  if (override) return override;
-  const domain = process.env["EXPO_PUBLIC_DOMAIN"];
-  if (domain) return `https://${domain}/api`;
-  return PRODUCTION_API;
+  return requireConfiguredEndpoints().apiBase;
 }
 
 function getSocketUrl(): string {
-  const domain = process.env["EXPO_PUBLIC_DOMAIN"];
-  if (domain) return `https://${domain}`;
-  return "https://echo-stream.replit.app";
+  return requireConfiguredEndpoints().socketUrl;
 }
 
 const SOCKET_DIAGNOSTICS_ENABLED =
@@ -691,7 +689,15 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
     if (socketRef.current) teardownSocket();
 
-    const serverUrl = getSocketUrl();
+    let serverUrl: string;
+    try {
+      serverUrl = getSocketUrl();
+    } catch (error) {
+      if (!(error instanceof EndpointConfigError)) {
+        console.warn("[ServerContext] socket URL unavailable", error);
+      }
+      return;
+    }
     socketDiagnostics = emptyDiagnostics(serverUrl);
     updateDiagnostics({ userId, lastSeenMessageAt: lastSeenMessageAtRef.current }, "connectSocket");
     void loadLastSeen(userId);
@@ -1024,8 +1030,10 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const findUsers = useCallback(async (query: string): Promise<ServerUser[]> => {
     try {
+      const headers = await getAuthHeaders();
+      if (!headers["X-Auth-Token"]) return [];
       const q = encodeURIComponent(query.trim());
-      const res = await fetch(`${getApiBase()}/users/find?q=${q}`);
+      const res = await fetch(`${getApiBase()}/users/find?q=${q}`, { headers });
       if (!res.ok) return [];
       const data = await res.json() as { users: ServerUser[] };
       return data.users ?? [];
@@ -1581,12 +1589,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const translateMessage = useCallback(
-    async (text: string, targetLanguage: string, sourceLanguage?: string): Promise<string> => {
+    async (text: string, targetLanguage: string, sourceLanguage?: string, chatId?: string): Promise<string> => {
       try {
         const res = await fetch(`${getApiBase()}/translate`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, targetLanguage, sourceLanguage }),
+          headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
+          body: JSON.stringify({ text, targetLanguage, sourceLanguage, chatId }),
         });
         if (!res.ok) return text;
         const data = await res.json() as { translatedText?: string };
@@ -1604,11 +1612,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       chatName?: string;
       myName?: string;
       recipientLanguage?: string;
+      chatId?: string;
     }): Promise<string> => {
       try {
         const res = await fetch(`${getApiBase()}/suggest-reply`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
           body: JSON.stringify(opts),
         });
         if (!res.ok) return "";
@@ -1652,6 +1661,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const summarizeChatForExport = useCallback(async (opts: {
     chatName?: string;
+    chatId?: string;
     format: "summary" | "bullets";
     messages: Array<{ senderName?: string; text: string; timestamp?: number }>;
   }) => {
@@ -1732,7 +1742,9 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const fetchServerUser = useCallback(async (userId: string): Promise<ServerUser | null> => {
     try {
-      const res = await fetch(`${getApiBase()}/users/${userId}`);
+      const headers = await getAuthHeaders();
+      if (!headers["X-Auth-Token"]) return null;
+      const res = await fetch(`${getApiBase()}/users/${userId}`, { headers });
       if (!res.ok) return null;
       const data = await res.json() as { user: ServerUser };
       return data.user ?? null;
