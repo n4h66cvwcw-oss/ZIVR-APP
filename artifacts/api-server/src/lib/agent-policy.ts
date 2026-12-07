@@ -23,7 +23,7 @@ export const AGENT_MESSAGES_PER_DAY = 500;
 export const AGENT_MEDIA_PER_DAY = 50;
 export const AGENT_TOKEN_TTL_SECONDS = 60 * 60;
 
-/** CryptoJS OpenSSL salted ciphertext, which is how the mobile app stores E2E text. */
+/** CryptoJS OpenSSL salted ciphertext, which is how the mobile app stores text locked on a device. */
 export const DEVICE_E2E_PREFIX = "U2FsdGVkX1";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -154,7 +154,7 @@ export function ownerMayCreateSubProfile(owner: {
  * Agent-to-agent rule: two Agent-mode profiles may DM or share a thread when
  * they have the same owner_user_id, or when an owner/admin already added them
  * to a chat. A different owner's agent is a cold DM and stays blocked.
- * Persona profiles, paused profiles, kids, and E2E chats stay blocked.
+ * Persona profiles, paused profiles, kids, and chats locked on a device stay blocked.
  */
 export type AgentPeerIdentity = {
   id: string;
@@ -208,7 +208,7 @@ export function chatAllowsAgent(chat: {
   hasChild: boolean;
 }): Gate | { ok: true } {
   if (chat.isE2e || chat.hasE2eMessage) {
-    return deny(403, "Agents cannot join or send in end-to-end encrypted chats", "e2e");
+    return deny(403, "Agents cannot join or send in chats locked on a device", "e2e");
   }
   if (chat.hasChild) {
     return deny(403, "Agents cannot join or send in chats with a supervised account", "kids");

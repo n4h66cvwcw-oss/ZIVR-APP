@@ -33,7 +33,7 @@ Message text is at most 2000 characters. One attachment, 2 MiB decoded, JPEG / P
 | 403 | `revoked` | Minting a key on a revoked profile. |
 | 403 | `persona` | A Persona was asked to hold a key, a webhook, or call `/v1/agent`. |
 | 403 | `kids` | A supervised account tried to create a twin, or the chat includes a supervised account. |
-| 403 | `e2e` | The chat is end-to-end encrypted, or the text is device ciphertext. |
+| 403 | `e2e` | The chat is locked on a device, or the text is device ciphertext. |
 | 403 | `cold_dm` | `peerId` is an Agent under a different owner. |
 | 403 | `not_member` | `chatId` is a chat this Agent has not joined. |
 | 403 | `limit` | The owner already has five sub-profiles. |

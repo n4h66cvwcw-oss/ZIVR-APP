@@ -414,7 +414,7 @@
           },
           "isE2e": {
             "type": "boolean",
-            "description": "Agents cannot send in end-to-end encrypted chats."
+            "description": "Agents cannot send in chats locked on a device."
           },
           "joinedAt": {
             "description": "Epoch milliseconds, as a number or a numeric string."

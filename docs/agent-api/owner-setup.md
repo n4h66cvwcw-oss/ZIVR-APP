@@ -137,7 +137,7 @@ curl -sS -X POST "$ORIGIN/v1/sub-profiles/$CLAUDE_ID/chats/$CHAT_ID" \
   -H "X-Auth-Token: $OWNER_SESSION"
 ```
 
-`200` returns `chatId`, `agentUserId`, `assistantLabel`, and `alreadyMember`. A supervised chat or an end-to-end encrypted chat returns `403` (`kids` or `e2e`). A Persona returns `409` with code `persona`.
+`200` returns `chatId`, `agentUserId`, `assistantLabel`, and `alreadyMember`. A supervised chat or a chat locked on a device returns `403` (`kids` or `e2e`). A Persona returns `409` with code `persona`.
 
 `DELETE /v1/sub-profiles/:id/chats/:chatId` removes the membership.
 

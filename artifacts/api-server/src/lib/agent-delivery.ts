@@ -762,7 +762,7 @@ export async function deliverSubProfileMessage(input: {
     return fail(403, "Persona profiles have no inbound API", "persona");
   }
   if (looksLikeDeviceCiphertext(typeof input.text === "string" ? input.text : "")) {
-    return fail(403, "Agents cannot send in end-to-end encrypted chats", "e2e");
+    return fail(403, "Agents cannot send in chats locked on a device", "e2e");
   }
   const chat = await loadChatGate(input.chatId);
   if (!chat) return fail(404, "Chat not found", "not_found");

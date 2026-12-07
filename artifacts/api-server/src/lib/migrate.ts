@@ -320,8 +320,8 @@ export async function migrate(): Promise<void> {
       WHERE owner_user_id IS NOT NULL
   `);
 
-  // Server-side E2E flag. Device encryption is still local; ciphertext that
-  // matches the mobile AES prefix also marks the chat (see agent delivery).
+  // Server-side flag for a chat locked on a device. The lock is still local;
+  // ciphertext that matches the mobile AES prefix also marks the chat (see agent delivery).
   await query(`
     ALTER TABLE vm_chats
     ADD COLUMN IF NOT EXISTS is_e2e BOOLEAN NOT NULL DEFAULT false
