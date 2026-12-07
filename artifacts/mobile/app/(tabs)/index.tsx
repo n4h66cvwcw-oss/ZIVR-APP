@@ -111,22 +111,6 @@ export default function ChatsScreen() {
     }
   }, []);
 
-  const handlePasscodeSuccess = useCallback(() => {
-    if (!pendingChat) return;
-    const chatId = pendingChat.id;
-    const passcode = _lastPasscodeRef.current;
-    if (verifyChatPasscode(chatId, passcode)) {
-      setShowPasscode(false);
-      setPendingChat(null);
-      router.push(`/chat/${chatId}`);
-    } else {
-      setShowPasscode(false);
-      setTimeout(() => setShowPasscode(true), 100);
-    }
-  }, [pendingChat, verifyChatPasscode]);
-
-  const _lastPasscodeRef = React.useRef("");
-
   const handleDelete = useCallback((chatId: string) => {
     Alert.alert("Delete Chat", "This will permanently delete all messages. Continue?", [
       { text: "Cancel", style: "cancel" },
@@ -155,7 +139,7 @@ export default function ChatsScreen() {
     { key: "direct", label: "Direct", icon: "person-outline" },
     { key: "groups", label: "Groups", icon: "people-outline" },
     { key: "pinned", label: "Pinned", icon: "pin-outline" },
-    { key: "encrypted", label: "Encrypted", icon: "lock-closed-outline" },
+    { key: "encrypted", label: "Locked", icon: "lock-closed-outline" },
   ];
 
   const unreadTotal = chats.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
@@ -433,7 +417,7 @@ export default function ChatsScreen() {
             </Text>
             <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
               {filterTab === "encrypted"
-                ? "Enable encryption from Chat Settings"
+                ? "Lock a chat on this device from Chat Settings"
                 : filterTab === "pinned"
                 ? "Swipe left on a chat to pin it"
                 : "Start a conversation or create a group"}
@@ -508,7 +492,9 @@ export default function ChatsScreen() {
           subtitle="Enter your passcode to open this chat"
           hint={pendingChat.passcodeHint}
           recoveryEmail={pendingChat.recoveryEmail}
-          onSuccess={() => {
+          onSuccess={async (entered) => {
+            const ok = await verifyChatPasscode(pendingChat.id, entered);
+            if (!ok) return false;
             setShowPasscode(false);
             router.push(`/chat/${pendingChat.id}`);
             setPendingChat(null);
