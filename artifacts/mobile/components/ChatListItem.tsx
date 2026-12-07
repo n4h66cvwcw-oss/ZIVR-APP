@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import Colors from "@/constants/colors";
 import type { Chat } from "@/context/MessagingContext";
+import { formatChatListTime } from "@/utils/message-time";
 import { Avatar } from "./Avatar";
 
 interface ChatListItemProps {
@@ -20,27 +21,6 @@ interface ChatListItemProps {
   subtitle?: string;
   onPress: () => void;
   onLongPress?: () => void;
-}
-
-function formatTime(timestamp?: number | string): string {
-  const millis = typeof timestamp === "string" && /^\d+$/.test(timestamp.trim())
-    ? Number(timestamp)
-    : timestamp;
-  if (typeof millis !== "number" || !Number.isFinite(millis) || millis <= 0) return "";
-  const now = Date.now();
-  const diff = now - millis;
-  if (diff < 60000) return "now";
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}m`;
-  if (diff < 86400000) {
-    return new Date(millis).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-  const days = Math.floor(diff / 86400000);
-  if (days === 1) return "Yesterday";
-  if (days < 7) return `${days}d`;
-  return new Date(millis).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
 export function ChatListItem({
@@ -176,7 +156,7 @@ export function ChatListItem({
                     },
                   ]}
                 >
-                  {formatTime(chat.lastMessageTime)}
+                  {formatChatListTime(chat.lastMessageTime)}
                 </Text>
               )}
             </View>

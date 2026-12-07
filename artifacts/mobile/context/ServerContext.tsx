@@ -32,7 +32,7 @@ import {
   type MessageOutboxEntry,
   type ServerImageMedia,
 } from "@/utils/message-outbox";
-import { coerceEpochMillis } from "@/utils/message-time";
+import { timestampFromRecord } from "@/utils/message-time";
 import {
   JOIN_ACK_TIMEOUT_MS,
   MAX_JOIN_ATTEMPTS,
@@ -100,8 +100,35 @@ export type ServerChat = {
   name: string | null;
   description: string | null;
   lastMessageAt: number | null;
+  /** Caption of the newest row. Empty when that row is a photo. */
+  lastMessage?: string;
   members: Array<{ id: string; displayName: string; avatar: string | null; isOnline: boolean }>;
 };
+
+function withNumericCreatedAt<T extends { createdAt?: unknown }>(message: T): T & { createdAt: number } {
+  const createdAt = timestampFromRecord(message);
+  return { ...message, createdAt: Number.isFinite(createdAt) ? createdAt : 0 };
+}
+
+function normalizeServerChat(raw: unknown): ServerChat | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row["id"] !== "string") return null;
+  const lastMessageAt = timestampFromRecord({
+    createdAt: row["lastMessageAt"] ?? row["last_message_at"] ?? row["last_message_time"] ?? row["lastMessageTime"],
+  });
+  const lastMessageRaw = row["lastMessage"] ?? row["last_message"];
+  const members = Array.isArray(row["members"]) ? row["members"] as ServerChat["members"] : [];
+  return {
+    id: row["id"],
+    type: row["type"] === "group" ? "group" : "direct",
+    name: typeof row["name"] === "string" ? row["name"] : null,
+    description: typeof row["description"] === "string" ? row["description"] : null,
+    lastMessageAt: Number.isFinite(lastMessageAt) ? lastMessageAt : null,
+    ...(typeof lastMessageRaw === "string" ? { lastMessage: lastMessageRaw } : {}),
+    members,
+  };
+}
 
 export type ServerCheckInReply = {
   id: string;
@@ -766,11 +793,9 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     });
 
     socket.on("message:new", (msg: ServerMessage) => {
-      noteMessageSeen(msg?.createdAt);
+      noteMessageSeen(timestampFromRecord(msg));
       updateDiagnostics({ lastMessageNewAt: Date.now() });
-      const createdAt = coerceEpochMillis(msg?.createdAt);
-      const normalized = { ...msg, createdAt: Number.isFinite(createdAt) ? createdAt : 0 };
-      messageHandlers.current.forEach((h) => h(normalized, "live"));
+      messageHandlers.current.forEach((h) => h(withNumericCreatedAt(msg), "live"));
     });
 
     // Deliver any messages that arrived while the socket was disconnected
@@ -779,10 +804,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         updateDiagnostics({ lastMissedBatchSize: data.messages.length }, "missed_messages");
         queueMicrotask(() => { if (socketRef.current === socket) commitCatchUpCandidate(userId); });
         data.messages.forEach((msg) => {
-          noteMessageSeen(msg?.createdAt);
-          const createdAt = coerceEpochMillis(msg?.createdAt);
-          const normalized = { ...msg, createdAt: Number.isFinite(createdAt) ? createdAt : 0 };
-          messageHandlers.current.forEach((h) => h(normalized, "missed"));
+          noteMessageSeen(timestampFromRecord(msg));
+          messageHandlers.current.forEach((h) => h(withNumericCreatedAt(msg), "missed"));
         });
       }
     });
@@ -1168,10 +1191,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch(url, { headers: await getAuthHeaders() });
         if (!res.ok) return [];
         const data = await res.json() as { messages: ServerMessage[] };
-        return (data.messages ?? []).map((message) => {
-          const createdAt = coerceEpochMillis(message.createdAt);
-          return { ...message, createdAt: Number.isFinite(createdAt) ? createdAt : 0 };
-        });
+        return (data.messages ?? []).map((message) => withNumericCreatedAt(message));
       } catch {
         return [];
       }
@@ -1364,8 +1384,11 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         headers: await getAuthHeaders(),
       });
       if (!res.ok) return [];
-      const data = await res.json() as { chats: ServerChat[] };
-      return data.chats ?? [];
+      const data = await res.json() as { chats?: unknown[] };
+      return (data.chats ?? []).flatMap((chat) => {
+        const normalized = normalizeServerChat(chat);
+        return normalized ? [normalized] : [];
+      });
     } catch {
       return [];
     }

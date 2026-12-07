@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  formatChatListTime,
   formatMessageTime,
   imageAttachmentFromServerMedia,
   localMessageFromServer,
@@ -29,6 +30,60 @@ test("formatMessageTime accepts numeric strings that Date would reject", () => {
 test("formatMessageTime leaves unparseable values blank", () => {
   assert.equal(formatMessageTime("not-a-date"), "");
   assert.equal(formatMessageTime(undefined), "");
+  assert.equal(formatMessageTime(0), "");
+  assert.equal(formatMessageTime(8_640_000_000_000_001), "");
+});
+
+test("formatMessageTime accepts ISO, decimal, and falls back when Intl returns Invalid Date", () => {
+  const iso = formatMessageTime("2026-11-03T23:47:59.877Z");
+  const decimal = formatMessageTime("1793663279877.0");
+  const numeric = formatMessageTime(1793663279877);
+  assert.equal(iso.includes("Invalid"), false);
+  assert.equal(decimal, numeric);
+  assert.notEqual(decimal, "");
+  const original = Date.prototype.toLocaleTimeString;
+  Date.prototype.toLocaleTimeString = () => "Invalid Date";
+  try {
+    const fallback = formatMessageTime(1793663279877);
+    assert.equal(fallback.includes("Invalid"), false);
+    assert.match(fallback, /\d/);
+  } finally {
+    Date.prototype.toLocaleTimeString = original;
+  }
+});
+
+test("formatChatListTime never renders Invalid Date for a bigint string", () => {
+  const listed = formatChatListTime("1793663279877", 1793663279877 + 5 * 60 * 1000);
+  assert.equal(listed, "5m");
+  assert.equal(formatChatListTime("not-a-date"), "");
+  assert.equal(formatChatListTime(undefined), "");
+});
+
+test("media rows keep a timestamp from created_at or sentAt when createdAt is missing", () => {
+  const prepared = imageMediaFromParts({ base64: TINY_PNG, mimeType: "image/png", security: "none" });
+  assert.equal(prepared.ok, true);
+  if (!prepared.ok) return;
+  const fromSnake = localMessageFromServer({
+    id: "server-2",
+    chatId: "chat-1",
+    senderId: "user-2",
+    text: "",
+    type: "image",
+    created_at: "1793663279877",
+    media: prepared.media,
+  });
+  assert.equal(fromSnake.timestamp, 1793663279877);
+  assert.equal(formatMessageTime(fromSnake.timestamp).includes("Invalid"), false);
+  const fromSentAt = localMessageFromServer({
+    id: "server-3",
+    chatId: "chat-1",
+    senderId: "user-2",
+    type: "image",
+    sentAt: "2026-11-03T23:47:59.877Z",
+    media: prepared.media,
+  });
+  assert.equal(fromSentAt.timestamp, Date.parse("2026-11-03T23:47:59.877Z"));
+  assert.equal(fromSentAt.imageAttachment?.uri, prepared.media.dataUrl);
 });
 
 test("outbox entries keep image media with the text fields", () => {
