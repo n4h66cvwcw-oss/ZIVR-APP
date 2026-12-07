@@ -11,7 +11,7 @@ router.get("/chats/:chatId/export", async (req, res) => {
     const { format = "json" } = req.query as { format?: string };
 
     // Identity comes from the signed token, and the caller must be a member
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId) { res.status(401).json({ error: "Invalid or missing auth token" }); return; }
     const member = await queryOne(
       `SELECT user_id FROM vm_chat_members WHERE chat_id = $1 AND user_id = $2`,
@@ -98,7 +98,7 @@ router.post("/backup", async (req, res) => {
       return;
     }
 
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== userId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -123,7 +123,7 @@ router.get("/backup", async (req, res) => {
   try {
     const { userId } = req.query as { userId: string };
     if (!userId) { res.status(400).json({ error: "userId required" }); return; }
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== userId) { res.status(401).json({ error: "Invalid or missing auth token" }); return; }
 
     const backups = await query<{
@@ -153,7 +153,7 @@ router.get("/backup/:localChatId", async (req, res) => {
     const { localChatId } = req.params;
     const { userId } = req.query as { userId: string };
     if (!userId) { res.status(400).json({ error: "userId required" }); return; }
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== userId) { res.status(401).json({ error: "Invalid or missing auth token" }); return; }
 
     const backup = await queryOne<{
@@ -184,7 +184,7 @@ router.delete("/backup/:localChatId", async (req, res) => {
     const { localChatId } = req.params;
     const { userId } = req.query as { userId: string };
     if (!userId) { res.status(400).json({ error: "userId required" }); return; }
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== userId) { res.status(401).json({ error: "Invalid or missing auth token" }); return; }
 
     await query(

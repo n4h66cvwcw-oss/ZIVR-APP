@@ -1,4 +1,5 @@
 import { query } from "./db";
+import { ensureModerationRecordsSurviveUserDelete } from "./delete-account";
 
 export async function migrate(): Promise<void> {
   await query(`
@@ -263,4 +264,14 @@ export async function migrate(): Promise<void> {
       ON vm_checkin_replies (broadcast_id, member_id, client_id) WHERE client_id IS NOT NULL
   `);
   await query(`CREATE INDEX IF NOT EXISTS idx_checkin_replies_broadcast_created ON vm_checkin_replies (broadcast_id, created_at ASC)`);
+
+  // Account deletion (Guideline 5.1.1(v)). content_reports and any CSAM /
+  // evidence / legal-hold tables are NOT created here — they live on the
+  // Report/Block branch (PR #23) and are absent on main. When one of those
+  // tables already exists, retarget its foreign keys to ON DELETE SET NULL so
+  // a user delete cannot cascade the report away. PR #23 currently creates
+  // content_reports.reporter_id and reported_user_id as NOT NULL ON DELETE
+  // CASCADE. When both changes merge, this call has to stay AFTER that
+  // CREATE TABLE so a fresh database does not keep the cascade.
+  await ensureModerationRecordsSurviveUserDelete();
 }

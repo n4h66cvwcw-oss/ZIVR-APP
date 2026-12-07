@@ -129,7 +129,7 @@ async function getChatPermission(chatId: string, senderId: string) {
 }
 
 router.get("/", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const rows = await query<ScheduledRow>(
     `SELECT sm.*, COALESCE(c.name, other.display_name, 'Chat') AS chat_name
@@ -148,7 +148,7 @@ router.get("/", async (req, res) => {
 });
 
 router.post("/", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const input = parseInput(req.body);
   if ("error" in input) return res.status(400).json({ error: input.error });
@@ -167,7 +167,7 @@ router.post("/", async (req, res) => {
 });
 
 router.patch("/:scheduledMessageId", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const input = parseInput(req.body, true);
   if ("error" in input) return res.status(400).json({ error: input.error });
@@ -208,7 +208,7 @@ router.patch("/:scheduledMessageId", async (req, res) => {
 });
 
 router.delete("/:scheduledMessageId", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const result = await queryOne<{ id: string }>(
     `UPDATE vm_scheduled_messages

@@ -16,7 +16,7 @@ router.post("/direct", async (req, res) => {
     const { myUserId, theirUserId } = req.body as { myUserId: string; theirUserId: string };
 
     // Actor identity must be proven by a signed token, not trusted from the body
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== myUserId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -75,7 +75,7 @@ router.post("/group", async (req, res) => {
       myUserId: string; name: string; description?: string; memberIds: string[];
     };
 
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== myUserId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -162,7 +162,7 @@ router.post("/group", async (req, res) => {
 router.get("/user/:userId", async (req, res) => {
   try {
     const { userId } = req.params;
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== userId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -188,7 +188,7 @@ router.get("/:chatId/messages", async (req, res) => {
   try {
     const { chatId } = req.params;
     // Only authenticated members may read a chat's history
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId) { res.status(401).json({ error: "Invalid or missing auth token" }); return; }
     const member = await queryOne(
       `SELECT user_id FROM vm_chat_members WHERE chat_id = $1 AND user_id = $2`,

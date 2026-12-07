@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { query, queryOne } from "../lib/db";
 import { signToken, getAuthUserId } from "../lib/auth";
+import { deleteUserAccount } from "../lib/delete-account";
 import { normalizePreferredLanguage } from "./user-language";
 import { createRecoveryCode, hashRecoveryCode } from "../lib/recovery-code";
 
@@ -122,7 +123,7 @@ router.post("/:id/recovery-code", async (req, res) => {
   try {
     const { id } = req.params;
     const { rotate } = (req.body ?? {}) as { rotate?: boolean };
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -185,7 +186,7 @@ router.post("/:id/recovery-code", async (req, res) => {
 router.post("/:id/recovery-code/acknowledge", async (req, res) => {
   try {
     const { id } = req.params;
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -206,7 +207,7 @@ router.post("/:id/recovery-code/acknowledge", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -226,6 +227,45 @@ router.patch("/:id", async (req, res) => {
       [displayName ?? null, username ?? null, phone ?? null, avatar ?? null, statusMessage ?? null, pushToken ?? null, preferredLanguage ?? null, id]
     );
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "error" });
+  }
+});
+
+/**
+ * Hard-delete the signed-in user's own account (Apple Guideline 5.1.1(v)).
+ * Requires the caller's auth token plus a typed DELETE (or their username).
+ * Accounts that have a recovery code must also send it. Linked child accounts
+ * are not removed unless `deleteChildAccounts` is true; otherwise 409.
+ * See `deleteUserAccount` for the orphaned-child plan and the message scrub.
+ */
+router.delete("/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const authUserId = await getAuthUserId(req);
+    if (!authUserId || authUserId !== id) {
+      res.status(401).json({ error: "Invalid or missing auth token" });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      confirmation?: unknown;
+      recoveryCode?: unknown;
+      deleteChildAccounts?: unknown;
+    };
+    const result = await deleteUserAccount({
+      userId: id,
+      confirmation: body.confirmation,
+      recoveryCode: body.recoveryCode,
+      deleteChildAccounts: body.deleteChildAccounts,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        ...(result.children ? { children: result.children } : {}),
+      });
+      return;
+    }
+    res.status(204).end();
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }
