@@ -351,7 +351,7 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
     <div>
       <div class="eyebrow-plain">Now in private beta</div>
       <h1>Say it, sing it, or make it disappear.</h1>
-      <p class="lead">ZIVR is messaging built for how people actually talk — voice, music, encrypted chats, and check-ins that keep everyone honest without keeping them watched.</p>
+      <p class="lead">ZIVR is messaging built for how people actually talk — voice, music, and check-ins that keep everyone honest without keeping them watched.</p>
       <div class="hero-ctas">
         <a href="#beta" class="btn btn-primary">Get the beta</a>
         <a href="#features" class="btn btn-ghost">See what's inside</a>
@@ -364,7 +364,7 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
           <div class="avatar"></div>
           <div>
             <div class="name">Group: Sunday Crew</div>
-            <div class="status">● Encrypted</div>
+            <div class="status">● Online</div>
           </div>
         </div>
         <div class="bubble them b1">did you hear the new drop yet</div>
@@ -478,14 +478,14 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
   <div class="wrap">
     <div class="section-head">
       <div class="tag">Built to be private</div>
-      <h2>Locked by default, open by choice</h2>
-      <p>Turn on encryption per chat, not app-wide. Nobody — including us — sees inside a chat you've locked.</p>
+      <h2>Lock a chat on this device</h2>
+      <p>You can lock a chat on this device. That lock applies to message text stored on the device. It does not cover messages stored on ZIVR servers.</p>
     </div>
     <div class="security-grid">
       <div class="security-cell">
         <div class="glyph">🔐</div>
-        <h4>AES-256 per chat</h4>
-        <p>Encrypted on your device before it ever leaves. Enable it thread by thread.</p>
+        <h4>On-device chat lock</h4>
+        <p>Locks message text stored on this device. It does not cover the server copy.</p>
       </div>
       <div class="security-cell">
         <div class="glyph">🔢</div>
@@ -495,7 +495,7 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
       <div class="security-cell">
         <div class="glyph">🙈</div>
         <h4>Hidden previews</h4>
-        <p>Locked chats show only "🔐 Encrypted message" on your main list. No peeking over shoulders.</p>
+        <p>A chat locked on this device hides its preview on your main list.</p>
       </div>
       <div class="security-cell">
         <div class="glyph">📄</div>
@@ -510,7 +510,7 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
       <div class="security-cell">
         <div class="glyph">👪</div>
         <h4>Family-safe by design</h4>
-        <p>Parental approval flows and content alerts for family accounts, without reading everyone's mail.</p>
+        <p>Parental approval flows and content alerts for family accounts.</p>
       </div>
     </div>
   </div>
@@ -552,9 +552,9 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
       <div class="category">
         <h4>Privacy &amp; security</h4>
         <ul class="check-list">
-          <li>Per-chat AES-256 end-to-end encryption</li>
+          <li>Lock a chat on this device. The lock does not cover messages stored on ZIVR servers.</li>
           <li>Passcode lock with hint and recovery email</li>
-          <li>Encrypted chats hide their preview on your chat list</li>
+          <li>A chat locked on this device hides its preview on your chat list</li>
           <li>Export any thread to a dated PDF</li>
           <li>Account recovery code if you lose your device</li>
         </ul>
@@ -595,7 +595,7 @@ Here is the complete replacement content for artifacts/zivr-website/index.html:
         <ul class="check-list">
           <li>Schedule a message to send at a future time</li>
           <li>Edit, reschedule, or cancel a scheduled message anytime</li>
-          <li>Back up an encrypted chat and restore it on a new device</li>
+          <li>Back up a chat and restore it on a new device</li>
         </ul>
       </div>
 

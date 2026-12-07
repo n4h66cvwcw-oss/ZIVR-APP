@@ -127,7 +127,7 @@ export default function Slide3Encryption() {
               letterSpacing: "-0.03em",
             }}
           >
-            End-to-End Encryption
+            On-device chat lock
           </h2>
           <p
             style={{
@@ -140,7 +140,7 @@ export default function Slide3Encryption() {
               textWrap: "pretty",
             }}
           >
-            Every message, every time. AES-256 encryption is applied to all messages and media before they leave your device.
+            You can lock a chat on this device. That lock applies to message text stored on the device. It does not cover messages stored on ZIVR servers.
           </p>
           <div
             style={{
@@ -170,7 +170,7 @@ export default function Slide3Encryption() {
           >
             <div
               style={{
-                fontSize: "5.5vw",
+                fontSize: "3.2vw",
                 fontWeight: 800,
                 color: "#7B5EA7",
                 lineHeight: 1,
@@ -178,10 +178,10 @@ export default function Slide3Encryption() {
                 letterSpacing: "-0.03em",
               }}
             >
-              256
+              Lock
             </div>
             <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", textTransform: "uppercase", letterSpacing: "0.08em" }}>
-              Bit AES Encryption
+              On this device only
             </div>
           </div>
           <div
@@ -212,8 +212,8 @@ export default function Slide3Encryption() {
               &#128274;
             </div>
             <div>
-              <div style={{ fontSize: "1.15vw", fontWeight: 600, marginBottom: "0.4vh" }}>Device-Level Encryption</div>
-              <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300 }}>Messages encrypted before leaving your device</div>
+              <div style={{ fontSize: "1.15vw", fontWeight: 600, marginBottom: "0.4vh" }}>On-device lock</div>
+              <div style={{ fontSize: "1vw", color: "rgba(255,255,255,0.45)", fontWeight: 300 }}>Does not cover messages stored on the server</div>
             </div>
           </div>
           <div
