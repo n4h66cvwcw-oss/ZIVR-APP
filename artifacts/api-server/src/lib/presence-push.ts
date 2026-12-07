@@ -19,6 +19,7 @@ export type PushMember = {
   pushToken: string | null;
   isOnline: boolean;
   lastSeen: number | null;
+  accountType?: string | null;
 };
 
 export type PushSelectionContext = {
@@ -29,7 +30,7 @@ export type PushSelectionContext = {
 
 /** Members other than the sender. Presence columns are selected for the
  *  policy; the WHERE clause must not filter on is_online or last_seen. */
-export const PUSH_TOKENS_FOR_CHAT_SQL = `SELECT u.push_token, u.is_online, u.last_seen
+export const PUSH_TOKENS_FOR_CHAT_SQL = `SELECT u.push_token, u.is_online, u.last_seen, u.account_type
      FROM vm_chat_members cm
      JOIN vm_users u ON u.id = cm.user_id
     WHERE cm.chat_id = $1 AND cm.user_id != $2`;

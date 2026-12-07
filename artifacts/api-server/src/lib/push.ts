@@ -1,4 +1,46 @@
+import { messagePreview } from "./message-content.ts";
+
 export type ExpoPushPriority = "default" | "normal" | "high";
+
+/**
+ * Child accounts do not receive message text in Expo pushes.
+ * Other account types keep the 80-character preview from messagePreview.
+ */
+export const CHILD_PUSH_OMITS_MESSAGE_PREVIEW = true;
+export const CHILD_MESSAGE_PUSH_BODY = "New message";
+
+export type MessagePushRecipient = {
+  token: string;
+  accountType: string | null;
+};
+
+export function pushBodyForAccount(
+  accountType: string | null | undefined,
+  preview: string,
+  hideChildPreview = CHILD_PUSH_OMITS_MESSAGE_PREVIEW,
+): string {
+  if (hideChildPreview && accountType === "child") return CHILD_MESSAGE_PUSH_BODY;
+  return preview;
+}
+
+export function messagePushBatches(
+  recipients: readonly MessagePushRecipient[],
+  text: string,
+  type: string,
+  hideChildPreview = CHILD_PUSH_OMITS_MESSAGE_PREVIEW,
+): Array<{ tokens: string[]; body: string }> {
+  const previewBody = messagePreview(text, type);
+  const preview: string[] = [];
+  const redacted: string[] = [];
+  for (const recipient of recipients) {
+    if (hideChildPreview && recipient.accountType === "child") redacted.push(recipient.token);
+    else preview.push(recipient.token);
+  }
+  const batches: Array<{ tokens: string[]; body: string }> = [];
+  if (preview.length > 0) batches.push({ tokens: preview, body: previewBody });
+  if (redacted.length > 0) batches.push({ tokens: redacted, body: CHILD_MESSAGE_PUSH_BODY });
+  return batches;
+}
 
 export type ExpoPushMessage = {
   to: string;
@@ -116,6 +158,19 @@ export function logExpoPushResult(receipt: ExpoPushReceipt): void {
     return;
   }
   console.info(`[push] Expo tickets ${line}`);
+}
+
+export async function sendChatMessagePushes(input: {
+  recipients: readonly MessagePushRecipient[];
+  title: string;
+  text: string;
+  type: string;
+  data?: Record<string, unknown>;
+}): Promise<void> {
+  const batches = messagePushBatches(input.recipients, input.text, input.type);
+  for (const batch of batches) {
+    await sendExpoPush(batch.tokens, input.title, batch.body, "default", input.data ?? {});
+  }
 }
 
 export async function sendExpoPush(

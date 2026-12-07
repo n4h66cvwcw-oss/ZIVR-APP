@@ -16,7 +16,7 @@ import { Client } from "pg";
 import type { Server as SocketServer } from "socket.io";
 import { query, queryOne } from "./db";
 import { serializedMessageFromRow, type MessageMedia } from "./message-content";
-import { PUSH_TOKENS_FOR_CHAT_SQL, foregroundUserIds, selectPushTokens } from "./presence-push";
+import { PUSH_TOKENS_FOR_CHAT_SQL, foregroundUserIds, pushTokenForMember } from "./presence-push";
 
 export const REALTIME_CHANNEL = "zivr_realtime";
 export const INSTANCE_ID = randomUUID();
@@ -288,16 +288,38 @@ export async function resetOnlinePresence(): Promise<void> {
  * cross-instance bus uses the same set (everyone with a token), which means a
  * message is never dropped just because fan-out is unproven.
  */
-export async function pushTokensForChat(chatId: string, senderId: string, now = Date.now()): Promise<string[]> {
-  const rows = await query<{ push_token: string | null; is_online: boolean | null; last_seen: string | number | null }>(
+export type ChatPushRecipient = {
+  token: string;
+  accountType: string | null;
+};
+
+export async function chatPushRecipients(chatId: string, senderId: string, now = Date.now()): Promise<ChatPushRecipient[]> {
+  const rows = await query<{
+    push_token: string | null;
+    is_online: boolean | null;
+    last_seen: string | number | null;
+    account_type: string | null;
+  }>(
     PUSH_TOKENS_FOR_CHAT_SQL,
     [chatId, senderId],
   );
-  return selectPushTokens(rows.map((row) => ({
-    pushToken: row.push_token,
-    isOnline: row.is_online === true,
-    lastSeen: lastSeenMs(row.last_seen),
-  })), { busHealthy: isBusHealthy(now), now });
+  const ctx = { busHealthy: isBusHealthy(now), now };
+  const recipients: ChatPushRecipient[] = [];
+  for (const row of rows) {
+    const token = pushTokenForMember({
+      pushToken: row.push_token,
+      isOnline: row.is_online === true,
+      lastSeen: lastSeenMs(row.last_seen),
+      accountType: row.account_type,
+    }, ctx);
+    if (token) recipients.push({ token, accountType: row.account_type });
+  }
+  return recipients;
+}
+
+export async function pushTokensForChat(chatId: string, senderId: string, now = Date.now()): Promise<string[]> {
+  const recipients = await chatPushRecipients(chatId, senderId, now);
+  return recipients.map((recipient) => recipient.token);
 }
 
 function lastSeenMs(value: string | number | null): number | null {

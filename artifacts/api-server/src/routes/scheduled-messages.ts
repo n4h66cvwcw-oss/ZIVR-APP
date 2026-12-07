@@ -2,8 +2,8 @@ import { Router } from "express";
 import pool, { query, queryOne } from "../lib/db";
 import { getAuthUserId } from "../lib/auth";
 import { checkContentForChild } from "../lib/socket";
-import { fanoutMessage, pushTokensForChat } from "../lib/realtime-bus";
-import { messagePushData, sendExpoPush } from "../lib/push";
+import { chatPushRecipients, fanoutMessage } from "../lib/realtime-bus";
+import { messagePushData, pushBodyForAccount, sendChatMessagePushes, sendExpoPush } from "../lib/push";
 import {
   checkDirectContactAllowed,
   checkGroupContactsAllowed,
@@ -232,7 +232,7 @@ router.delete("/:scheduledMessageId", async (req, res) => {
 export async function dispatchDueMessages(options: { senderId?: string } = {}) {
   const now = Date.now();
   const senderId = options.senderId ?? null;
-  const reminders = await query<ScheduledRow & { push_token: string | null }>(
+  const reminders = await query<ScheduledRow & { push_token: string | null; account_type: string | null }>(
     `UPDATE vm_scheduled_messages sm
         SET reminder_sent_at = $1, updated_at = $1
        FROM vm_users sender, vm_chats c
@@ -244,7 +244,7 @@ export async function dispatchDueMessages(options: { senderId?: string } = {}) {
         AND sm.scheduled_for > $1
         AND sm.scheduled_for - (sm.approval_reminder_minutes * 60000::bigint) <= $1
          AND ($2::uuid IS NULL OR sm.sender_id = $2)
-      RETURNING sm.*, sender.push_token, COALESCE(c.name, 'Chat') AS chat_name`,
+      RETURNING sm.*, sender.push_token, sender.account_type, COALESCE(c.name, 'Chat') AS chat_name`,
     [now, senderId],
   );
   for (const reminder of reminders) {
@@ -253,10 +253,11 @@ export async function dispatchDueMessages(options: { senderId?: string } = {}) {
       hour: "numeric",
       minute: "2-digit",
     });
+    const preview = `“${reminder.text.slice(0, 70)}${reminder.text.length > 70 ? "…" : ""}” sends to ${reminder.chat_name ?? "your chat"} at ${sendTime}.`;
     await sendExpoPush(
       [reminder.push_token],
       "Scheduled message ready",
-      `“${reminder.text.slice(0, 70)}${reminder.text.length > 70 ? "…" : ""}” sends to ${reminder.chat_name ?? "your chat"} at ${sendTime}.`,
+      pushBodyForAccount(reminder.account_type, preview),
       "default",
       {
         type: "scheduled_message_approval",
@@ -346,17 +347,13 @@ export async function dispatchDueMessages(options: { senderId?: string } = {}) {
       await fanoutMessage(outgoing);
       void checkContentForChild(messageId, item.chat_id, item.sender_id, item.text);
 
-      const tokens = await pushTokensForChat(item.chat_id, item.sender_id);
-      if (tokens.length) {
-        const preview = item.text.length > 80 ? `${item.text.slice(0, 80)}…` : item.text;
-        await sendExpoPush(
-          tokens,
-          sender?.display_name ?? "New message",
-          preview,
-          "default",
-          messagePushData(item.chat_id, messageId),
-        );
-      }
+      await sendChatMessagePushes({
+        recipients: await chatPushRecipients(item.chat_id, item.sender_id),
+        title: sender?.display_name ?? "New message",
+        text: item.text,
+        type: "text",
+        data: messagePushData(item.chat_id, messageId),
+      });
     } catch (error) {
       logger.error({ err: error, scheduledMessageId: item.id }, "Scheduled message dispatch failed");
       await query(
