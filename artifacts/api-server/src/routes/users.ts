@@ -4,6 +4,13 @@ import { signToken, getAuthUserId } from "../lib/auth";
 import { normalizePreferredLanguage } from "./user-language";
 import { createRecoveryCode, hashRecoveryCode } from "../lib/recovery-code";
 import { AGENT_FIND_EXCLUSION, planUserFind } from "../lib/user-find";
+import {
+  guardUserLookup,
+  isPhoneLookupAttempt,
+  logLookupResult,
+  presentLookupUser,
+  type LookupRow,
+} from "../lib/user-lookup";
 
 const router = Router();
 
@@ -232,56 +239,70 @@ router.patch("/:id", async (req, res) => {
   }
 });
 
-router.get("/find", async (req, res) => {
-  try {
-    const { phone, username, q } = req.query as Record<string, string | undefined>;
-    const plan = planUserFind({ phone, username, q });
-    let users: unknown[] = [];
+function queryString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
 
-    if (plan.kind === "phone") {
-      // Match E.164 and legacy national/digit forms of the same number.
-      // exact: raw query, digit-only, E.164. digits: punctuation-insensitive.
-      users = await query(
-        `SELECT ${USER_SELECT} FROM vm_users
-          WHERE phone IS NOT NULL
-            AND ${AGENT_FIND_EXCLUSION}
-            AND (phone = ANY($1::text[])
-                 OR regexp_replace(phone, '[^0-9]', '', 'g') = ANY($2::text[]))
-          LIMIT 20`,
-        [plan.lookup.exact, plan.lookup.digits]
-      );
-    } else if (plan.kind === "phone-exact") {
-      users = await query(
-        `SELECT ${USER_SELECT} FROM vm_users WHERE phone = $1 AND ${AGENT_FIND_EXCLUSION} LIMIT 20`,
-        [plan.phone]
-      );
-    } else if (plan.kind === "username") {
-      users = await query(
+router.get("/find", async (req, res) => {
+  const phoneAttempt = isPhoneLookupAttempt(req.query["phone"]);
+  const viewerId = guardUserLookup(req, res, { route: "GET /api/users/find", phone: phoneAttempt });
+  if (!viewerId) return;
+
+  // Phone is not a directory search. The official client sends q= name or
+  // @username only. Any phone value gets the same empty body, with no lookup,
+  // so the response cannot show whether that number is registered.
+  if (phoneAttempt) {
+    logLookupResult("GET /api/users/find", { phone: true, status: 200 });
+    res.json({ users: [] });
+    return;
+  }
+
+  try {
+    const plan = planUserFind({
+      username: queryString(req.query["username"]),
+      q: queryString(req.query["q"]),
+    });
+    let rows: LookupRow[] = [];
+
+    if (plan.kind === "username") {
+      rows = await query<LookupRow>(
         `SELECT ${USER_SELECT} FROM vm_users WHERE username ILIKE $1 AND ${AGENT_FIND_EXCLUSION} LIMIT 20`,
         [plan.pattern]
       );
     } else if (plan.kind === "q") {
-      users = await query(
+      rows = await query<LookupRow>(
         `SELECT ${USER_SELECT} FROM vm_users WHERE ${AGENT_FIND_EXCLUSION} AND (display_name ILIKE $1 OR username ILIKE $1) LIMIT 20`,
         [plan.pattern]
       );
     }
 
+    const users = rows.map((row) => presentLookupUser(row, viewerId));
+    logLookupResult("GET /api/users/find", { phone: false, status: 200 });
     res.json({ users });
   } catch (err) {
+    logLookupResult("GET /api/users/find", { phone: false, status: 500 });
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }
 });
 
 router.get("/:id", async (req, res) => {
+  const viewerId = guardUserLookup(req, res, { route: "GET /api/users/:id", phone: false });
+  if (!viewerId) return;
+
   try {
-    const user = await queryOne(
+    const row = await queryOne<LookupRow>(
       `SELECT ${USER_SELECT} FROM vm_users WHERE id = $1`,
       [req.params.id]
     );
-    if (!user) { res.status(404).json({ error: "User not found" }); return; }
-    res.json({ user });
+    if (!row) {
+      logLookupResult("GET /api/users/:id", { phone: false, status: 404 });
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    logLookupResult("GET /api/users/:id", { phone: false, status: 200 });
+    res.json({ user: presentLookupUser(row, viewerId) });
   } catch (err) {
+    logLookupResult("GET /api/users/:id", { phone: false, status: 500 });
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }
 });

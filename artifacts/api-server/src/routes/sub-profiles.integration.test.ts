@@ -199,11 +199,16 @@ test("sub-profiles, agent send, and calendar yes/no", async () => {
     body: { username: handle },
   });
   assert.equal(renamed.status, 200);
-  const found = await api("GET", `/api/users/find?username=${encodeURIComponent(handle)}`);
-  const foundUsers = (found.json as { users: Array<{ id: string }> }).users;
+  const found = await api("GET", `/api/users/find?username=${encodeURIComponent(handle)}`, { token: friendToken });
+  assert.equal(found.status, 200);
+  const foundUsers = (found.json as { users: Array<{ id: string; phone?: string; accountType?: string; isOnline?: boolean; lastSeen?: number }> }).users;
   assert.equal(foundUsers.some((user) => user.id === personaId), false);
-  const byPhone = await api("GET", "/api/users/find?q=" + encodeURIComponent("Jay Persona"));
-  assert.equal((byPhone.json as { users: Array<{ id: string }> }).users.some((user) => user.id === personaId), false);
+  assert.equal(foundUsers.some((user) => "phone" in user || "accountType" in user || "isOnline" in user || "lastSeen" in user), false);
+  const byName = await api("GET", "/api/users/find?q=" + encodeURIComponent("Jay Persona"), { token: friendToken });
+  assert.equal(byName.status, 200);
+  assert.equal((byName.json as { users: Array<{ id: string }> }).users.some((user) => user.id === personaId), false);
+  const anonymous = await api("GET", `/api/users/find?username=${encodeURIComponent(handle)}`);
+  assert.equal(anonymous.status, 401);
 
   const humanDm = await api("POST", "/api/chats/direct", {
     token: friendToken,

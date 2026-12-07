@@ -3,7 +3,8 @@
  * No DB / SMTP imports here so they stay unit-testable.
  *
  * Phone candidate generation lives in phone-number.ts and is re-exported
- * so existing recover-email callers keep working. GET /users/find uses it too.
+ * so existing recover-email callers keep working. GET /users/find does not
+ * use it.
  */
 
 export { phoneLookupCandidates, type PhoneLookup } from "./phone-number";
