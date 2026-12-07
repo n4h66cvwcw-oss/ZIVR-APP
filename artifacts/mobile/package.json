@@ -15,6 +15,7 @@
     "test:socket": "node --experimental-strip-types --test utils/socket-session.test.ts",
     "test:contacts": "node --experimental-strip-types --test utils/contact-sync.test.ts utils/invite-picker.test.ts",
     "test:time-lock": "node --experimental-strip-types --test utils/time-lock-gate.test.ts",
+    "test:crypto": "node --experimental-strip-types --test utils/crypto.test.ts",
     "test:checkins": "node --experimental-strip-types --test utils/checkin-state.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "postinstall": "node scripts/patch-expo-cli.js"
@@ -29,7 +30,6 @@
     "@stardazed/streams-text-encoding": "^1.0.2",
     "@tanstack/react-query": "catalog:",
     "@testing-library/react-native": "^13.3.3",
-    "@types/crypto-js": "^4.2.2",
     "@types/react": "~19.1.10",
     "@types/react-dom": "~19.1.7",
     "@types/react-test-renderer": "19.1.0",
@@ -71,8 +71,8 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
-    "crypto-js": "^4.2.0",
     "expo-audio": "^1.1.1",
+    "expo-crypto": "~15.0.8",
     "expo-build-properties": "^55.0.10",
     "expo-camera": "~17.0.10",
     "expo-contacts": "^15.0.11",
