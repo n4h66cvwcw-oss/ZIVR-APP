@@ -7,6 +7,7 @@ import {
   requestApprovalAndNotifyParents,
 } from "../lib/approvals";
 import { getAuthUserId } from "../lib/auth";
+import { epochMillis } from "../lib/epoch";
 
 const router = Router();
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -178,7 +179,13 @@ router.get("/user/:userId", async (req, res) => {
        ORDER BY COALESCE(c.last_message_at, c.created_at) DESC`,
       [userId]
     );
-    res.json({ chats });
+    res.json({
+      chats: chats.map((chat) => ({
+        ...chat,
+        last_message_at: epochMillis(chat["last_message_at"]) || null,
+        last_message_time: epochMillis(chat["last_message_time"]) || null,
+      })),
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }
@@ -216,7 +223,12 @@ router.get("/:chatId/messages", async (req, res) => {
       [chatId, before, limit]
     );
 
-    res.json({ messages: messages.reverse() });
+    res.json({
+      messages: messages.reverse().map((row) => ({
+        ...row,
+        createdAt: epochMillis(row["createdAt"]),
+      })),
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }

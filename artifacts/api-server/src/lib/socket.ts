@@ -10,6 +10,7 @@ import {
   requestApprovalAndNotifyParents,
 } from "./approvals";
 import { shouldNotifyForSeverity } from "./content-alert-preferences";
+import { epochMillis } from "./epoch";
 import Anthropic from "@anthropic-ai/sdk";
 
 let ioInstance: SocketServer | null = null;
@@ -413,7 +414,7 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
                 senderName: m.sender_name,
                 text: m.text,
                 type: m.type,
-                createdAt: m.created_at,
+                createdAt: epochMillis(m.created_at),
               })),
             });
           }
