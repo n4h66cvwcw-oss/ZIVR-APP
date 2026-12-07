@@ -173,7 +173,7 @@ export default function Slide1Title() {
             }}
           >
             <span style={{ color: "#7B5EA7", fontSize: "1.1vw" }}>&#128274;</span>
-            AES-256 Encrypted
+            On-device chat lock
           </div>
           <div
             style={{

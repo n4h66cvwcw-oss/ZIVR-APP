@@ -19,8 +19,8 @@
     "id": "a1b2c3d4-0003-4e5f-8a9b-c0d1e2f30003",
     "position": 3,
     "filepath": "src/pages/slides/Slide3Encryption.tsx",
-    "title": "End-to-End Encryption",
-    "description": "AES-256 encryption, per-chat passcode lock, screenshot guard",
+    "title": "On-device chat lock",
+    "description": "Optional device lock, per-chat passcode, screenshot guard",
     "speakerNotes": ""
   },
   {
@@ -44,7 +44,7 @@
     "position": 6,
     "filepath": "src/pages/slides/Slide6Calling.tsx",
     "title": "Voice & Video Calling",
-    "description": "Encrypted voice and video calls built into the app",
+    "description": "Calling isn't built yet. The Calls screen is a local preview.",
     "speakerNotes": ""
   },
   {
