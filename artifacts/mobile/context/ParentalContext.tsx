@@ -7,7 +7,7 @@ import React, {
 } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getAuthHeaders } from "@/context/ServerContext";
-import { isDevRuntime, resolveApiBase, ServerOriginError } from "@/utils/server-origin";
+import { requireConfiguredEndpoints } from "@/utils/endpoint-config";
 
 export type ChildAccount = {
   id: string;
@@ -110,13 +110,7 @@ const CHILD_TOKENS_KEY = "@zivr_child_auth_tokens";
 const PARENT_USER_KEY = "@zivr_parent_user_id";
 
 function getApiBase(): string {
-  const base = resolveApiBase({
-    apiUrl: process.env["EXPO_PUBLIC_API_URL"],
-    domain: process.env["EXPO_PUBLIC_DOMAIN"],
-    dev: isDevRuntime(),
-  });
-  if (!base) throw new ServerOriginError();
-  return base;
+  return requireConfiguredEndpoints().apiBase;
 }
 
 async function apiCall<T>(

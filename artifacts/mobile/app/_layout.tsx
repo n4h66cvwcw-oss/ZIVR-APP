@@ -16,7 +16,9 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { EndpointRequiredScreen } from "@/components/EndpointRequiredScreen";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { configuredEndpoints } from "@/utils/endpoint-config";
 import { MessagingProvider, useMessaging } from "@/context/MessagingContext";
 import { CallProvider } from "@/context/CallContext";
 import { ProfileProvider, useProfile } from "@/context/ProfileContext";
@@ -704,6 +706,7 @@ function RootLayoutNav() {
 }
 
 export default function RootLayout() {
+  const endpoints = configuredEndpoints();
   const [fontsLoaded, fontError] = useFonts({
     Inter_400Regular,
     Inter_500Medium,
@@ -712,10 +715,12 @@ export default function RootLayout() {
   });
 
   useEffect(() => {
-    if (fontsLoaded || fontError) {
+    if (!endpoints || fontsLoaded || fontError) {
       SplashScreen.hideAsync();
     }
-  }, [fontsLoaded, fontError]);
+  }, [endpoints, fontsLoaded, fontError]);
+
+  if (!endpoints) return <EndpointRequiredScreen />;
 
   if (!fontsLoaded && !fontError) return null;
 

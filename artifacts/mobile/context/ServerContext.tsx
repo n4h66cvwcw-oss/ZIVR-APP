@@ -17,7 +17,7 @@ import {
 import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
-import { isDevRuntime, resolveApiBase, resolveSocketUrl, ServerOriginError } from "@/utils/server-origin";
+import { EndpointConfigError, requireConfiguredEndpoints } from "@/utils/endpoint-config";
 import {
   SESSION_INVALID_MESSAGE,
   pickRehydratedAuthToken,
@@ -339,24 +339,12 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-function originInput() {
-  return {
-    apiUrl: process.env["EXPO_PUBLIC_API_URL"],
-    domain: process.env["EXPO_PUBLIC_DOMAIN"],
-    dev: isDevRuntime(),
-  };
-}
-
 function getApiBase(): string {
-  const base = resolveApiBase(originInput());
-  if (!base) throw new ServerOriginError();
-  return base;
+  return requireConfiguredEndpoints().apiBase;
 }
 
 function getSocketUrl(): string {
-  const url = resolveSocketUrl(originInput());
-  if (!url) throw new ServerOriginError();
-  return url;
+  return requireConfiguredEndpoints().socketUrl;
 }
 
 const SOCKET_DIAGNOSTICS_ENABLED =
@@ -705,7 +693,9 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     try {
       serverUrl = getSocketUrl();
     } catch (error) {
-      console.warn("[ServerContext] socket URL unavailable", error);
+      if (!(error instanceof EndpointConfigError)) {
+        console.warn("[ServerContext] socket URL unavailable", error);
+      }
       return;
     }
     socketDiagnostics = emptyDiagnostics(serverUrl);

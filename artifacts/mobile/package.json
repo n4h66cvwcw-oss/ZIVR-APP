@@ -4,7 +4,7 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
-    "dev": "node scripts/patch-expo-cli.js && EXPO_PACKAGER_PROXY_URL=https://$REPLIT_EXPO_DEV_DOMAIN EXPO_PUBLIC_DOMAIN=$REPLIT_DEV_DOMAIN EXPO_PUBLIC_REPL_ID=$REPL_ID REACT_NATIVE_PACKAGER_HOSTNAME=$REPLIT_DEV_DOMAIN pnpm exec expo start --localhost --port $PORT",
+    "dev": "node scripts/patch-expo-cli.js && pnpm exec expo start --port $PORT",
     "build": "node scripts/build.js",
     "serve": "node server/serve.js",
     "test:language": "node --experimental-strip-types --test utils/registration.test.ts utils/language-sync.test.ts utils/server-identity.test.ts",
@@ -16,7 +16,7 @@
     "test:contacts": "node --experimental-strip-types --test utils/contact-sync.test.ts utils/invite-picker.test.ts",
     "test:time-lock": "node --experimental-strip-types --test utils/time-lock-gate.test.ts",
     "test:checkins": "node --experimental-strip-types --test utils/checkin-state.test.ts",
-    "test:hardening": "node --experimental-strip-types --test utils/server-origin.test.ts utils/chat-ai.test.ts",
+    "test:hardening": "node --experimental-strip-types --test utils/endpoint-config.test.ts utils/chat-ai.test.ts utils/no-hardcoded-hosts.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "postinstall": "node scripts/patch-expo-cli.js"
   },
