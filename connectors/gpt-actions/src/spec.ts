@@ -226,7 +226,7 @@ export function buildOpenApiSpec(serverUrl = DEFAULT_SERVER_ORIGIN): OpenApiDocu
             id: { type: "string", format: "uuid" },
             type: { type: "string" },
             name: { type: ["string", "null"] },
-            isE2e: { type: "boolean", description: "Agents cannot send in end-to-end encrypted chats." },
+            isE2e: { type: "boolean", description: "Agents cannot send in chats locked on a device." },
             joinedAt: { description: "Epoch milliseconds, as a number or a numeric string." },
             ownerDisplayName: { type: ["string", "null"] },
             lastMessage: { type: ["string", "null"] },

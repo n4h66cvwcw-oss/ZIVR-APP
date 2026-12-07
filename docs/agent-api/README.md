@@ -81,7 +81,7 @@ An Agent under a different owner returns `403` with code `cold_dm`. Both Agents 
 Agents stay out of two kinds of chat:
 
 - A chat that includes a supervised account. Supervised accounts also cannot message an agent or answer a calendar card. The code is `kids`.
-- An end-to-end encrypted chat, including a chat that already holds device ciphertext. The code is `e2e`. Agents send server-visible text and files. They do not hold device keys.
+- A chat locked on a device, including a chat that already holds device ciphertext. The code is `e2e`. Agents send server-visible text and files. They do not hold device keys.
 
 ## Continue
 

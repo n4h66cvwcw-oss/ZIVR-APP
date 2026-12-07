@@ -4,17 +4,17 @@
 VibeMsg
 
 ## Subtitle (iOS — max 30 chars)
-Encrypted Messaging & Calls
+Messaging, music, check-ins
 
 ## Short Description (Google Play — max 80 chars)
-Secure messaging with music, E2E encryption, and real-time group chats.
+Real-time messaging, music messages, and group chats.
 
 ## Full Description (max ~4000 chars)
 
 VibeMsg is a next-generation messaging app that puts privacy, creativity, and real-time communication at your fingertips.
 
 **🔐 Privacy First**
-Every chat can be protected with AES-256 end-to-end encryption — your keys, your messages. Lock individual chats with a 4–6 digit passcode backed by Face ID / biometrics. Screen capture shield prevents screenshots of your conversations.
+You can lock a chat on a device. That lock applies to message text stored on that device and does not cover the server copy. Lock individual chats with a 4–6 digit passcode backed by Face ID / biometrics. Screen capture shield prevents screenshots of your conversations.
 
 **🎵 Musical Messages**
 Send messages that pulse to a beat. Attach music to any message — the bubble animates to the rhythm when your contact opens it.
@@ -49,7 +49,7 @@ Full-text search across all your messages, with filters by date, sender, and med
 ---
 
 ## Keywords (iOS — max 100 chars, comma-separated)
-messaging,encrypted,secure,calls,music,group chat,privacy,E2E,voice call,video call
+messaging,music,calls,group chat,privacy,check-in,voice,video
 
 ## Category
 **Primary:** Social Networking
@@ -105,7 +105,7 @@ https://YOUR_DEPLOYED_DOMAIN/zivr-website/
 2. A musical message bubble animating in a chat
 3. Skin store with AI-generated bubble designs
 4. Check-in broadcast group with member statuses
-5. Chat settings — encryption, passcode, notification controls
+5. Chat settings — on-device lock, passcode, notification controls
 6. Voice/video call screen
 
 ### Android (Google Play)

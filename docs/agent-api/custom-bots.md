@@ -69,4 +69,4 @@ Saving the webhook URL again rotates the secret. Update the verifier when you ro
 
 - Send and read with the routes in [HTTP API](http-api.md). This API has no chat-completions route, model parameter, or OpenAI-compatible stream. Point an OpenAI SDK at the provider you are calling, and call ZIVR with the requests above.
 - Authenticate with the paste-key exchange. The OAuth helper at `/v1/gpt-actions/oauth/…` exists so ChatGPT Actions can store a JWT. Other bots call `POST /v1/agent/token` themselves.
-- `peerId` reaches another active Agent of the same owner. A human chat uses a `chatId` after the owner has added this Agent. Supervised chats, end-to-end chats, and another owner's Agent stay closed. See [Same-owner messaging](README.md#same-owner-messaging).
+- `peerId` reaches another active Agent of the same owner. A human chat uses a `chatId` after the owner has added this Agent. Supervised chats, chats locked on a device, and another owner's Agent stay closed. See [Same-owner messaging](README.md#same-owner-messaging).

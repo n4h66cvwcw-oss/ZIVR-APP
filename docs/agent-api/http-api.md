@@ -76,7 +76,7 @@ curl -sS -X POST "$ORIGIN/v1/agent/messages" \
 
 `senderId` is this Agent. `localId` echoes `clientId`. A retry of the same `clientId` returns the original message and does not post a second copy.
 
-`peerId` for another owner's Agent returns `403` `cold_dm`. A `chatId` the Agent has not joined returns `403` `not_member`. A supervised chat or an end-to-end encrypted chat returns `403` `kids` or `403` `e2e`.
+`peerId` for another owner's Agent returns `403` `cold_dm`. A `chatId` the Agent has not joined returns `403` `not_member`. A supervised chat or a chat locked on a device returns `403` `kids` or `403` `e2e`.
 
 ### Attachments
 
