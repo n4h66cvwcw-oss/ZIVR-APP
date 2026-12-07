@@ -1,10 +1,10 @@
 import { Server as HttpServer } from "http";
 import { Server as SocketServer, Socket } from "socket.io";
 import { query, queryOne } from "./db";
-import { messagePushData, sendExpoPush } from "./push";
+import { messagePushData, sendChatMessagePushes, sendExpoPush } from "./push";
 import { verifyToken } from "./auth";
 import { USER_AWAY_EVENT, accountIsOnline, readSocketPresence } from "./presence-push";
-import { fanoutEvent, fanoutMessage, pushTokensForChat, startRealtimeBus } from "./realtime-bus";
+import { chatPushRecipients, fanoutEvent, fanoutMessage, startRealtimeBus } from "./realtime-bus";
 import {
   checkDirectContactAllowed,
   checkGroupContactsAllowed,
@@ -15,13 +15,13 @@ import { shouldNotifyForSeverity } from "./content-alert-preferences";
 import {
   MAX_MESSAGE_REQUEST_BYTES,
   mediaJsonParam,
-  messagePreview,
   prepareOutgoingMessage,
   serializedMessageFromRow,
   type MessageMedia,
 } from "./message-content";
 import { deliverSubProfileMessage, noteHumanCiphertext, notifyChatAgents, rejectAgentMemberSend } from "./agent-delivery";
-import Anthropic from "@anthropic-ai/sdk";
+import { assessExternalAi } from "./child-ai-access";
+import { keywordSafetyMatch, logChildAiSkip } from "./child-ai-guard";
 
 let ioInstance: SocketServer | null = null;
 
@@ -29,11 +29,6 @@ let ioInstance: SocketServer | null = null;
 export function getIO(): SocketServer | null {
   return ioInstance;
 }
-
-const anthropic = new Anthropic({
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"],
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-});
 
 const CONTENT_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -99,46 +94,23 @@ export async function checkContentForChild(
   try {
     if (!text || text.length < 3) return;
 
-    // Find all child members of this chat (including sender if they're a child)
-    const childMembers = await query<{ userId: string }>(
-      `SELECT u.id AS "userId"
-         FROM vm_chat_members cm
-         JOIN vm_users u ON u.id = cm.user_id
-        WHERE cm.chat_id = $1 AND u.account_type = 'child'`,
-      [chatId]
-    );
+    const assessment = await assessExternalAi({ senderId, chatId });
+    if (assessment.allow) return;
 
-    if (childMembers.length === 0) return;
+    // Child or unknown accounts never leave this process for an AI provider.
+    // Keyword matching is the report path. The skip log has no message text.
+    logChildAiSkip("content-scan", assessment.reason);
+    const hit = keywordSafetyMatch(text);
+    if (!hit || assessment.childIds.length === 0) return;
 
-    const prompt = `You are a child-safety content moderation system. Analyze the following message for content inappropriate for minors (under 18). Look for: sexual content, violence, drug/alcohol references, bullying, grooming, hate speech, or other harmful content.
-
-Message: "${text}"
-
-Respond with JSON only (no markdown): { "flagged": true/false, "severity": "low"|"medium"|"high", "reason": "brief explanation or null" }
-Only flag if genuinely concerning. Normal conversation should not be flagged.`;
-
-    const response = await anthropic.messages.create({
-      model: "claude-haiku-4-5",
-      max_tokens: 150,
-      messages: [{ role: "user", content: prompt }],
-    });
-
-    const raw = response.content[0].type === "text" ? response.content[0].text.trim() : "";
-    const parsed = JSON.parse(raw) as { flagged: boolean; severity: string; reason: string | null };
-
-    if (!parsed.flagged) return;
-
-    // Insert a flag row for each child member of this chat
-    for (const { userId } of childMembers) {
+    for (const userId of assessment.childIds) {
       await query(
         `INSERT INTO vm_content_flags (child_id, message_id, chat_id, sender_id, flagged_text, severity, ai_reason)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [userId, messageId, chatId, senderId, text.slice(0, 500), parsed.severity, parsed.reason]
+        [userId, messageId, chatId, senderId, text.slice(0, 500), hit.severity, "keyword"]
       );
 
-      // Store every flag, but only notify each parent when their selected
-      // minimum severity allows it. The cooldown still applies per parent/child.
-      if (parsed.severity === "low" || parsed.severity === "medium" || parsed.severity === "high") {
+      if (hit.severity === "low" || hit.severity === "medium" || hit.severity === "high") {
         const child = await queryOne<{ display_name: string }>(
           `SELECT display_name FROM vm_users WHERE id = $1`,
           [userId]
@@ -159,7 +131,7 @@ Only flag if genuinely concerning. Normal conversation should not be flagged.`;
 
         const childName = child?.display_name ?? "your child";
         for (const parent of parents) {
-          if (!shouldNotifyForSeverity(parsed.severity, parent.content_alert_min_severity)) continue;
+          if (!shouldNotifyForSeverity(hit.severity, parent.content_alert_min_severity)) continue;
 
           const parentToken = parent.push_token;
           if (!parentToken || !parentToken.startsWith("ExponentPushToken")) continue;
@@ -835,17 +807,13 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         }
 
         try {
-          const tokens = await pushTokensForChat(chatId, senderId);
-
-          if (tokens.length > 0) {
-            await sendExpoPush(
-              tokens,
-              sender?.display_name ?? "New message",
-              messagePreview(outgoing.text, outgoing.type),
-              "default",
-              messagePushData(chatId, outgoing.id),
-            );
-          }
+          await sendChatMessagePushes({
+            recipients: await chatPushRecipients(chatId, senderId),
+            title: sender?.display_name ?? "New message",
+            text: outgoing.text,
+            type: outgoing.type,
+            data: messagePushData(chatId, outgoing.id),
+          });
         } catch { /* push failure cannot invalidate the committed message */ }
       } catch (err) {
         console.error("message:send error", err);

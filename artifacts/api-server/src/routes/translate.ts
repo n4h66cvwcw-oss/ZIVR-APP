@@ -1,5 +1,8 @@
 import { Router } from "express";
 import Anthropic from "@anthropic-ai/sdk";
+import { assessExternalAi } from "../lib/child-ai-access";
+import { logChildAiSkip } from "../lib/child-ai-guard";
+import { getAuthUserId } from "../lib/auth";
 import { logger } from "../lib/logger";
 
 const router = Router();
@@ -10,11 +13,40 @@ const anthropic = new Anthropic({
 });
 
 router.post("/translate", async (req, res) => {
-  const { text, targetLanguage, sourceLanguage } = req.body as {
+  const userId = getAuthUserId(req);
+  if (!userId) {
+    res.status(401).json({ error: "Invalid or missing auth token" });
+    return;
+  }
+  const { text, targetLanguage, sourceLanguage, chatId } = req.body as {
     text?: string;
     targetLanguage?: string;
     sourceLanguage?: string;
+    chatId?: string;
   };
+
+  if (typeof chatId !== "string" || !chatId.trim()) {
+    logChildAiSkip("translate", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this chat" });
+    return;
+  }
+
+  try {
+    const assessment = await assessExternalAi({
+      requesterId: userId,
+      senderId: userId,
+      chatId,
+    });
+    if (!assessment.allow) {
+      logChildAiSkip("translate", assessment.reason);
+      res.status(403).json({ error: "AI is unavailable for this chat" });
+      return;
+    }
+  } catch {
+    logChildAiSkip("translate", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this chat" });
+    return;
+  }
 
   if (!text?.trim() || !targetLanguage?.trim()) {
     res.status(400).json({ error: "text and targetLanguage are required" });

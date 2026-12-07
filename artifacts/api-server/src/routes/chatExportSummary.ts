@@ -1,6 +1,8 @@
 import { Router } from "express";
 import Anthropic from "@anthropic-ai/sdk";
 import { getAuthUserId } from "../lib/auth";
+import { assessExternalAi } from "../lib/child-ai-access";
+import { logChildAiSkip } from "../lib/child-ai-guard";
 import { query } from "../lib/db";
 import { logger } from "../lib/logger";
 
@@ -53,11 +55,34 @@ router.post("/chat-export-summary", async (req, res) => {
     return;
   }
 
-  const { messages, chatName, format } = req.body as {
+  const { messages, chatName, format, chatId } = req.body as {
     messages?: ExportMessage[];
     chatName?: string;
     format?: "summary" | "bullets";
+    chatId?: string;
   };
+
+  if (typeof chatId !== "string" || !chatId.trim()) {
+    logChildAiSkip("chat-export-summary", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this chat" });
+    return;
+  }
+
+  try {
+    const assessment = await assessExternalAi({
+      requesterId: userId,
+      chatId,
+    });
+    if (!assessment.allow) {
+      logChildAiSkip("chat-export-summary", assessment.reason);
+      res.status(403).json({ error: "AI is unavailable for this chat" });
+      return;
+    }
+  } catch {
+    logChildAiSkip("chat-export-summary", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this chat" });
+    return;
+  }
 
   if (!messages?.length || (format !== "summary" && format !== "bullets")) {
     res.status(400).json({ error: "messages and a valid format are required" });

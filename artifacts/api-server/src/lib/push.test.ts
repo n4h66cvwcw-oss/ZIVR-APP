@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CHILD_MESSAGE_PUSH_BODY,
+  CHILD_PUSH_OMITS_MESSAGE_PREVIEW,
   buildExpoPushMessages,
   logExpoPushResult,
+  messagePushBatches,
   messagePushData,
+  pushBodyForAccount,
   readExpoPushResult,
 } from "./push.ts";
 
@@ -94,6 +98,43 @@ test("a single Expo ticket object is kept, including InvalidCredentials", () => 
   assert.equal(receipt.invalidCredentials, true);
   assert.equal(receipt.tickets.length, 1);
   assert.equal(receipt.tickets[0]?.id, "ticket-single");
+});
+
+test("child accounts get a generic message body and others keep the 80-character preview", () => {
+  assert.equal(CHILD_PUSH_OMITS_MESSAGE_PREVIEW, true);
+  const secret = `fixture ${"p".repeat(90)}`;
+  const batches = messagePushBatches(
+    [
+      { token: "ExponentPushToken[child]", accountType: "child" },
+      { token: "ExponentPushToken[standard]", accountType: "standard" },
+      { token: "ExponentPushToken[parent]", accountType: "parent" },
+    ],
+    secret,
+    "text",
+  );
+  const child = batches.find((batch) => batch.tokens.includes("ExponentPushToken[child]"));
+  const others = batches.find((batch) => batch.tokens.includes("ExponentPushToken[standard]"));
+  assert.equal(child?.body, CHILD_MESSAGE_PUSH_BODY);
+  assert.equal(child?.body.includes("fixture"), false);
+  assert.equal(others?.tokens.includes("ExponentPushToken[parent]"), true);
+  assert.equal(others?.body, `${secret.slice(0, 80)}…`);
+  assert.equal(others?.body.includes(secret), false);
+
+  const photo = messagePushBatches(
+    [{ token: "ExponentPushToken[child]", accountType: "child" }],
+    "",
+    "image",
+  );
+  assert.equal(photo[0]?.body, CHILD_MESSAGE_PUSH_BODY);
+  const adultPhoto = messagePushBatches(
+    [{ token: "ExponentPushToken[adult]", accountType: null }],
+    "",
+    "image",
+  );
+  assert.equal(adultPhoto[0]?.body, "Photo");
+
+  assert.equal(pushBodyForAccount("child", "fixture visible", false), "fixture visible");
+  assert.equal(pushBodyForAccount("standard", "fixture visible"), "fixture visible");
 });
 
 test("a non-JSON Expo body still records the HTTP status", () => {

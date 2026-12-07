@@ -1,5 +1,8 @@
 import { Router } from "express";
 import Anthropic from "@anthropic-ai/sdk";
+import { getAuthUserId } from "../lib/auth";
+import { assessExternalAi } from "../lib/child-ai-access";
+import { logChildAiSkip } from "../lib/child-ai-guard";
 
 const router = Router();
 
@@ -42,6 +45,24 @@ Design rules:
 - Be creative but keep it readable`;
 
 router.post("/generate", async (req, res) => {
+  const userId = getAuthUserId(req);
+  if (!userId) {
+    res.status(401).json({ error: "Invalid or missing auth token" });
+    return;
+  }
+  try {
+    const assessment = await assessExternalAi({ requesterId: userId });
+    if (!assessment.allow) {
+      logChildAiSkip("skins", assessment.reason);
+      res.status(403).json({ error: "AI is unavailable for this account" });
+      return;
+    }
+  } catch {
+    logChildAiSkip("skins", "unknown-account");
+    res.status(403).json({ error: "AI is unavailable for this account" });
+    return;
+  }
+
   try {
     const { prompt } = req.body as { prompt?: string };
     if (!prompt || typeof prompt !== "string") {

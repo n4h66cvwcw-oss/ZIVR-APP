@@ -1,10 +1,11 @@
 import pool, { query, queryOne } from "./db";
-import { fanoutMessage, pushTokensForChat } from "./realtime-bus";
-import { messagePushData, sendExpoPush } from "./push";
+import { assessExternalAi } from "./child-ai-access";
+import { blockedAccountSql, logChildAiSkip } from "./child-ai-guard";
+import { chatPushRecipients, fanoutMessage } from "./realtime-bus";
+import { messagePushData, sendChatMessagePushes } from "./push";
 import {
   calendarProposalCard,
   mediaJsonParam,
-  messagePreview,
   prepareAgentOutgoingMessage,
   serializedMessageFromRow,
   type SerializedMessage,
@@ -650,6 +651,11 @@ export async function noteHumanCiphertext(chatId: string, text: string): Promise
  */
 export async function notifyChatAgents(chatId: string, message: SerializedMessage, senderId: string): Promise<void> {
   try {
+    const assessment = await assessExternalAi({ senderId, chatId });
+    if (!assessment.allow) {
+      logChildAiSkip("agent-webhook", assessment.reason);
+      return;
+    }
     const hooks = await query<{ id: string; webhook_url: string; secret_sealed: string }>(
       `SELECT u.id, c.webhook_url, c.secret_sealed
          FROM vm_chat_members cm
@@ -713,16 +719,13 @@ async function fanoutSaved(
     void import("./socket").then((mod) => mod.checkContentForChild(outgoing.id, row.chat_id, senderId, outgoing.text)).catch(() => {});
   }
   try {
-    const tokens = await pushTokensForChat(row.chat_id, senderId);
-    if (tokens.length > 0) {
-      await sendExpoPush(
-        tokens,
-        senderName,
-        messagePreview(outgoing.text, outgoing.type),
-        "default",
-        messagePushData(row.chat_id, outgoing.id),
-      );
-    }
+    await sendChatMessagePushes({
+      recipients: await chatPushRecipients(row.chat_id, senderId),
+      title: senderName,
+      text: outgoing.text,
+      type: outgoing.type,
+      data: messagePushData(row.chat_id, outgoing.id),
+    });
   } catch { /* push is best-effort */ }
   void notifyChatAgents(row.chat_id, outgoing, senderId);
   return outgoing;
@@ -878,7 +881,13 @@ export async function listAgentChats(agentUserId: string): Promise<Array<Record<
   return query(
     `SELECT c.id, c.type, c.name, c.is_e2e AS "isE2e", cm.joined_at AS "joinedAt",
             o.display_name AS "ownerDisplayName",
-            (SELECT m.text FROM vm_messages m WHERE m.chat_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS "lastMessage"
+            CASE WHEN EXISTS (
+              SELECT 1 FROM vm_chat_members cm_ai
+              JOIN vm_users u_ai ON u_ai.id = cm_ai.user_id
+              WHERE cm_ai.chat_id = c.id AND ${blockedAccountSql("u_ai")}
+            ) THEN NULL
+            ELSE (SELECT m.text FROM vm_messages m WHERE m.chat_id = c.id ORDER BY m.created_at DESC LIMIT 1)
+            END AS "lastMessage"
        FROM vm_chats c
        JOIN vm_chat_members cm ON cm.chat_id = c.id AND cm.user_id = $1
        JOIN vm_users agent ON agent.id = $1
@@ -904,7 +913,31 @@ export async function listAgentEvents(agentUserId: string, since: number): Promi
       LIMIT 100`,
     [agentUserId, since],
   );
-  return rows.map((row) => serializedMessageFromRow(
+  const blockedChats = new Set<string>();
+  const visible = [];
+  for (const row of rows) {
+    if (blockedChats.has(row.chatId)) continue;
+    if (!visible.some((item) => item.chatId === row.chatId)) {
+      try {
+        const assessment = await assessExternalAi({
+          requesterId: agentUserId,
+          senderId: row.senderId,
+          chatId: row.chatId,
+        });
+        if (!assessment.allow) {
+          logChildAiSkip("agent-events", assessment.reason);
+          blockedChats.add(row.chatId);
+          continue;
+        }
+      } catch {
+        logChildAiSkip("agent-events", "unknown-account");
+        blockedChats.add(row.chatId);
+        continue;
+      }
+    }
+    visible.push(row);
+  }
+  return visible.map((row) => serializedMessageFromRow(
     {
       id: row.id,
       chat_id: row.chatId,

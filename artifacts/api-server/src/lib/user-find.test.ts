@@ -78,27 +78,38 @@ test("explicit country code still parses a national number", () => {
   assert.equal(storedPhoneMatchesLookup("02079460958", lookup), true);
 });
 
-test("unparseable phone queries stay on exact match", () => {
+test("unparseable phone strings are not lookup candidates", () => {
   assert.equal(phoneLookupCandidates("12"), null);
   assert.equal(phoneLookupCandidates(""), null);
   assert.equal(phoneLookupCandidates(undefined), null);
   assert.equal(phoneLookupCandidates("1".repeat(16)), null);
-
-  const plan = planUserFind({ phone: "12", username: "someone" });
-  assert.deepEqual(plan, { kind: "phone-exact", phone: "12" });
 });
 
-test("username and q plans are unchanged and lose to phone", () => {
-  assert.deepEqual(planUserFind({ username: "Designed" }), {
-    kind: "username",
-    pattern: "Designed%",
+test("a phone query is not a find plan, including prefixes and combined params", () => {
+  assert.deepEqual(planUserFind({ phone: "12", username: "someone" }), { kind: "phone-blocked" });
+  assert.deepEqual(planUserFind({ phone: "555", username: "someone" }), { kind: "phone-blocked" });
+  assert.deepEqual(planUserFind({ phone: `${E164}%`, q: "name" }), { kind: "phone-blocked" });
+  assert.deepEqual(planUserFind({ phone: E164, username: "other", q: "nope" }), {
+    kind: "phone-blocked",
   });
-  assert.deepEqual(planUserFind({ q: "Kris" }), {
+  assert.equal(JSON.stringify(planUserFind({ phone: E164 })).includes(E164), false);
+});
+
+test("username and q plans stay prefix and contains matches", () => {
+  assert.deepEqual(planUserFind({ username: "ada" }), {
+    kind: "username",
+    pattern: "ada%",
+  });
+  assert.deepEqual(planUserFind({ q: "ada" }), {
     kind: "q",
-    pattern: "%Kris%",
+    pattern: "%ada%",
   });
   assert.deepEqual(planUserFind({}), { kind: "none" });
   assert.deepEqual(planUserFind({ phone: "", username: "ada" }), {
+    kind: "username",
+    pattern: "ada%",
+  });
+  assert.deepEqual(planUserFind({ phone: "   ", username: "ada" }), {
     kind: "username",
     pattern: "ada%",
   });
@@ -106,10 +117,4 @@ test("username and q plans are unchanged and lose to phone", () => {
     kind: "q",
     pattern: "%ada%",
   });
-
-  const phonePlan = planUserFind({ phone: E164, username: "other", q: "nope" });
-  assert.equal(phonePlan.kind, "phone");
-  if (phonePlan.kind !== "phone") return;
-  assert.equal(storedPhoneMatchesLookup(NATIONAL, phonePlan.lookup), true);
-  assert.equal(storedPhoneMatchesLookup(E164, phonePlan.lookup), true);
 });
