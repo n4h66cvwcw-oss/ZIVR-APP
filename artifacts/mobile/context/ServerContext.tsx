@@ -11,6 +11,14 @@ import React, {
 import { AppState, AppStateStatus } from "react-native";
 import { io, Socket } from "socket.io-client";
 import {
+  blockUser as postBlock,
+  createReport,
+  fetchBlocks,
+  removeBlock,
+  type BlockedUser,
+  type ReportInput,
+} from "@/utils/safety";
+import {
   buildRecoveredAccountUpdate,
   type RegistrationOptions,
 } from "@/utils/registration";
@@ -58,6 +66,8 @@ export type ServerMessage = {
   createdAt: number;
   localId?: string;
   media?: ServerImageMedia | null;
+  /** Group history: the viewer blocked this sender, so the body is withheld. */
+  hidden?: boolean;
 };
 
 export type ServerChat = {
@@ -123,9 +133,12 @@ type MessageHandler = (msg: ServerMessage, delivery: MessageDelivery) => void;
 type MessageBlockedHandler = (data: {
   chatId: string;
   localId?: string;
-  status: "pending" | "blocked" | "group_limit";
+  status: "pending" | "blocked" | "group_limit" | "user_block";
   message: string;
 }) => void;
+
+type MessageHiddenHandler = (data: { chatId: string; messageId: string; senderId: string }) => void;
+type MessageRemovedHandler = (data: { chatId: string; messageId: string }) => void;
 
 type ContactRequestHandler = (data: {
   childId: string;
@@ -203,6 +216,12 @@ interface ServerContextValue {
   findUsers: (query: string) => Promise<ServerUser[]>;
   getOrCreateDirectChat: (myUserId: string, theirUserId: string) => Promise<DirectChatResult>;
   onMessageBlocked: (handler: MessageBlockedHandler) => () => void;
+  onMessageHidden: (handler: MessageHiddenHandler) => () => void;
+  onMessageRemoved: (handler: MessageRemovedHandler) => () => void;
+  reportContent: (input: ReportInput) => Promise<{ ok: true } | { ok: false; error: string }>;
+  blockUser: (userId: string) => Promise<boolean>;
+  unblockUser: (userId: string) => Promise<boolean>;
+  listBlockedUsers: () => Promise<BlockedUser[] | null>;
   onContactRequest: (handler: ContactRequestHandler) => () => void;
   onContactApproved: (handler: ContactApprovedHandler) => () => void;
   onTimeOverride: (handler: TimeOverrideHandler) => () => void;
@@ -308,6 +327,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const typingHandlers = useRef<Set<(d: { chatId: string; userId: string; name: string; typing: boolean; emoji?: string }) => void>>(new Set());
   const readReceiptHandlers = useRef<Set<ReadReceiptHandler>>(new Set());
   const messageBlockedHandlers = useRef<Set<MessageBlockedHandler>>(new Set());
+  const messageHiddenHandlers = useRef<Set<MessageHiddenHandler>>(new Set());
+  const messageRemovedHandlers = useRef<Set<MessageRemovedHandler>>(new Set());
   const contactRequestHandlers = useRef<Set<ContactRequestHandler>>(new Set());
   const contactApprovedHandlers = useRef<Set<ContactApprovedHandler>>(new Set());
   const timeOverrideHandlers = useRef<Set<TimeOverrideHandler>>(new Set());
@@ -469,10 +490,20 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     socket.on("message:blocked", (data: {
       chatId: string;
       localId?: string;
-      status: "pending" | "blocked" | "group_limit";
+      status: "pending" | "blocked" | "group_limit" | "user_block";
       message: string;
     }) => {
       messageBlockedHandlers.current.forEach((h) => h(data));
+    });
+
+    socket.on("message:hidden", (data: { chatId: string; messageId: string; senderId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageHiddenHandlers.current.forEach((handler) => handler(data));
+    });
+
+    socket.on("message:removed", (data: { chatId: string; messageId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageRemovedHandlers.current.forEach((handler) => handler(data));
     });
 
     // In-app parent notification: child attempted to contact someone new
@@ -670,6 +701,16 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     return () => { messageBlockedHandlers.current.delete(handler); };
   }, []);
 
+  const onMessageHidden = useCallback((handler: MessageHiddenHandler) => {
+    messageHiddenHandlers.current.add(handler);
+    return () => { messageHiddenHandlers.current.delete(handler); };
+  }, []);
+
+  const onMessageRemoved = useCallback((handler: MessageRemovedHandler) => {
+    messageRemovedHandlers.current.add(handler);
+    return () => { messageRemovedHandlers.current.delete(handler); };
+  }, []);
+
   const switchActiveUser = useCallback(async (userId: string, authToken: string) => {
     // Preserve the current identity (e.g. the parent) so the user can switch back
     const prevId = serverUserIdRef.current;
@@ -818,7 +859,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       ok: false as const,
       error: data.error ?? "Message not delivered",
       retryable: res.status >= 500,
-      suppressed: status === "blocked" || status === "pending" || status === "group_limit",
+      suppressed: status === "blocked" || status === "pending" || status === "group_limit" || status === "user_block" || status === "suspended",
     };
   }, []);
 
@@ -849,14 +890,14 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
         return { ok: true as const };
       }
-      const terminal = acked?.status != null && ["invalid", "auth", "not_member", "blocked", "pending", "group_limit"].includes(acked.status);
+      const terminal = acked?.status != null && ["invalid", "auth", "not_member", "blocked", "pending", "group_limit", "user_block", "suspended"].includes(acked.status);
       if (acked && acked.ok === false && terminal) {
         persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
         return {
           ok: false as const,
           error: acked.error ?? "Message not delivered",
           retryable: false,
-          suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit",
+          suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit" || acked.status === "user_block" || acked.status === "suspended",
         };
       }
     }
@@ -1336,6 +1377,38 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const reportContent = useCallback(async (input: ReportInput) => {
+    try {
+      return await createReport(getApiBase(), await getAuthHeaders(), input);
+    } catch {
+      return { ok: false as const, error: "Network error" };
+    }
+  }, []);
+
+  const blockUser = useCallback(async (userId: string) => {
+    try {
+      return (await postBlock(getApiBase(), await getAuthHeaders(), userId)).ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const unblockUser = useCallback(async (userId: string) => {
+    try {
+      return (await removeBlock(getApiBase(), await getAuthHeaders(), userId)).ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const listBlockedUsers = useCallback(async () => {
+    try {
+      return await fetchBlocks(getApiBase(), await getAuthHeaders());
+    } catch {
+      return null;
+    }
+  }, []);
+
   return (
     <ServerContext.Provider
       value={{
@@ -1354,6 +1427,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         findUsers,
         getOrCreateDirectChat,
         onMessageBlocked,
+        onMessageHidden,
+        onMessageRemoved,
+        reportContent,
+        blockUser,
+        unblockUser,
+        listBlockedUsers,
         onContactRequest,
         onContactApproved,
         onTimeOverride,
