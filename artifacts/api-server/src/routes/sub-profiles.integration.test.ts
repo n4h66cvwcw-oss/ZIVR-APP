@@ -199,10 +199,10 @@ test("sub-profiles, agent send, and calendar yes/no", async () => {
     body: { username: handle },
   });
   assert.equal(renamed.status, 200);
-  const found = await api("GET", `/api/users/find?username=${encodeURIComponent(handle)}`);
+  const found = await api("GET", `/api/users/find?username=${encodeURIComponent(handle)}`, { token: ownerToken });
   const foundUsers = (found.json as { users: Array<{ id: string }> }).users;
   assert.equal(foundUsers.some((user) => user.id === personaId), false);
-  const byPhone = await api("GET", "/api/users/find?q=" + encodeURIComponent("Jay Persona"));
+  const byPhone = await api("GET", "/api/users/find?q=" + encodeURIComponent("Jay Persona"), { token: ownerToken });
   assert.equal((byPhone.json as { users: Array<{ id: string }> }).users.some((user) => user.id === personaId), false);
 
   const humanDm = await api("POST", "/api/chats/direct", {

@@ -78,17 +78,22 @@ test("explicit country code still parses a national number", () => {
   assert.equal(storedPhoneMatchesLookup("02079460958", lookup), true);
 });
 
-test("unparseable phone queries stay on exact match", () => {
+test("find phone search is exact E.164 only", () => {
   assert.equal(phoneLookupCandidates("12"), null);
   assert.equal(phoneLookupCandidates(""), null);
   assert.equal(phoneLookupCandidates(undefined), null);
   assert.equal(phoneLookupCandidates("1".repeat(16)), null);
 
-  const plan = planUserFind({ phone: "12", username: "someone" });
-  assert.deepEqual(plan, { kind: "phone-exact", phone: "12" });
+  assert.deepEqual(planUserFind({ phone: "12", username: "someone" }), { kind: "none" });
+  assert.deepEqual(planUserFind({ phone: NATIONAL }), { kind: "none" });
+  assert.deepEqual(planUserFind({ phone: "(415) 555-0100" }), { kind: "none" });
+  assert.deepEqual(planUserFind({ phone: ` ${E164} `, username: "other", q: "nope" }), {
+    kind: "phone-exact",
+    phone: E164,
+  });
 });
 
-test("username and q plans are unchanged and lose to phone", () => {
+test("username and q plans require 3 characters and escape ILIKE wildcards", () => {
   assert.deepEqual(planUserFind({ username: "Designed" }), {
     kind: "username",
     pattern: "Designed%",
@@ -106,10 +111,14 @@ test("username and q plans are unchanged and lose to phone", () => {
     kind: "q",
     pattern: "%ada%",
   });
-
-  const phonePlan = planUserFind({ phone: E164, username: "other", q: "nope" });
-  assert.equal(phonePlan.kind, "phone");
-  if (phonePlan.kind !== "phone") return;
-  assert.equal(storedPhoneMatchesLookup(NATIONAL, phonePlan.lookup), true);
-  assert.equal(storedPhoneMatchesLookup(E164, phonePlan.lookup), true);
+  assert.deepEqual(planUserFind({ username: "ab" }), { kind: "none" });
+  assert.deepEqual(planUserFind({ q: "ab" }), { kind: "none" });
+  assert.deepEqual(planUserFind({ username: "a_b%" }), {
+    kind: "username",
+    pattern: "a\\_b\\%%",
+  });
+  assert.deepEqual(planUserFind({ q: "100%_" }), {
+    kind: "q",
+    pattern: "%100\\%\\_%",
+  });
 });

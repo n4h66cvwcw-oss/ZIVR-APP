@@ -1,8 +1,9 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { query, queryOne } from "../lib/db";
 import { signToken, getAuthUserId } from "../lib/auth";
 import { normalizePreferredLanguage } from "./user-language";
 import { createRecoveryCode, hashRecoveryCode } from "../lib/recovery-code";
+import { SlidingWindowRateLimiter, clientIp } from "../lib/recover-email";
 import { AGENT_FIND_EXCLUSION, planUserFind } from "../lib/user-find";
 
 const router = Router();
@@ -19,6 +20,80 @@ const USER_SELECT = `
   last_seen           AS "lastSeen",
   account_type        AS "accountType"
 `;
+
+type StoredUser = {
+  id: string;
+  displayName: string | null;
+  username: string | null;
+  phone: string | null;
+  avatar: string | null;
+  statusMessage: string | null;
+  preferredLanguage: string | null;
+  isOnline: boolean;
+  lastSeen: number | string | null;
+  accountType: string | null;
+};
+
+type PublicUser = Pick<StoredUser, "id" | "displayName" | "username" | "avatar" | "statusMessage">;
+
+type LookupDb = {
+  query: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>;
+  queryOne: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T | null>;
+};
+
+const defaultLookupDb: LookupDb = { query, queryOne };
+let lookupDb: LookupDb = defaultLookupDb;
+
+/** Fixture hook for lookup tests. Pass null to restore the pg helpers. */
+export function setUserLookupDbForTests(db: LookupDb | null): void {
+  lookupDb = db ?? defaultLookupDb;
+}
+
+const LOOKUP_LIMIT = { windowMs: 60_000, max: 30 };
+let lookupIpLimiter = new SlidingWindowRateLimiter([LOOKUP_LIMIT]);
+let lookupUserLimiter = new SlidingWindowRateLimiter([LOOKUP_LIMIT]);
+
+/** Clears the in-memory lookup counters. Tests only. */
+export function resetUserLookupRateLimitsForTests(): void {
+  lookupIpLimiter = new SlidingWindowRateLimiter([LOOKUP_LIMIT]);
+  lookupUserLimiter = new SlidingWindowRateLimiter([LOOKUP_LIMIT]);
+}
+
+function visibleUser(user: StoredUser, viewerId: string): StoredUser | PublicUser {
+  if (user.id === viewerId) return user;
+  return {
+    id: user.id,
+    displayName: user.displayName,
+    username: user.username,
+    avatar: user.avatar,
+    statusMessage: user.statusMessage,
+  };
+}
+
+function requireLookupUser(req: Request, res: Response): string | null {
+  const authUserId = getAuthUserId(req);
+  if (!authUserId) {
+    res.status(401).json({ error: "Invalid or missing auth token" });
+    return null;
+  }
+  return authUserId;
+}
+
+function allowLookup(req: Request, res: Response, userId: string): boolean {
+  const ip = lookupIpLimiter.hit(clientIp(req));
+  if (!ip.allowed) {
+    res.setHeader("Retry-After", String(Math.max(1, Math.ceil(ip.retryAfterMs / 1000))));
+    res.status(429).json({ error: "Too many requests" });
+    return false;
+  }
+  const user = lookupUserLimiter.hit(userId);
+  if (!user.allowed) {
+    res.setHeader("Retry-After", String(Math.max(1, Math.ceil(user.retryAfterMs / 1000))));
+    res.status(429).json({ error: "Too many requests" });
+    return false;
+  }
+  return true;
+}
 
 router.post("/register", async (req, res) => {
   try {
@@ -234,40 +309,32 @@ router.patch("/:id", async (req, res) => {
 
 router.get("/find", async (req, res) => {
   try {
+    const authUserId = requireLookupUser(req, res);
+    if (!authUserId) return;
+    if (!allowLookup(req, res, authUserId)) return;
+
     const { phone, username, q } = req.query as Record<string, string | undefined>;
     const plan = planUserFind({ phone, username, q });
-    let users: unknown[] = [];
+    let users: StoredUser[] = [];
 
-    if (plan.kind === "phone") {
-      // Match E.164 and legacy national/digit forms of the same number.
-      // exact: raw query, digit-only, E.164. digits: punctuation-insensitive.
-      users = await query(
-        `SELECT ${USER_SELECT} FROM vm_users
-          WHERE phone IS NOT NULL
-            AND ${AGENT_FIND_EXCLUSION}
-            AND (phone = ANY($1::text[])
-                 OR regexp_replace(phone, '[^0-9]', '', 'g') = ANY($2::text[]))
-          LIMIT 20`,
-        [plan.lookup.exact, plan.lookup.digits]
-      );
-    } else if (plan.kind === "phone-exact") {
-      users = await query(
+    if (plan.kind === "phone-exact") {
+      users = await lookupDb.query<StoredUser>(
         `SELECT ${USER_SELECT} FROM vm_users WHERE phone = $1 AND ${AGENT_FIND_EXCLUSION} LIMIT 20`,
         [plan.phone]
       );
     } else if (plan.kind === "username") {
-      users = await query(
-        `SELECT ${USER_SELECT} FROM vm_users WHERE username ILIKE $1 AND ${AGENT_FIND_EXCLUSION} LIMIT 20`,
+      users = await lookupDb.query<StoredUser>(
+        `SELECT ${USER_SELECT} FROM vm_users WHERE username ILIKE $1 ESCAPE '\\' AND ${AGENT_FIND_EXCLUSION} LIMIT 20`,
         [plan.pattern]
       );
     } else if (plan.kind === "q") {
-      users = await query(
-        `SELECT ${USER_SELECT} FROM vm_users WHERE ${AGENT_FIND_EXCLUSION} AND (display_name ILIKE $1 OR username ILIKE $1) LIMIT 20`,
+      users = await lookupDb.query<StoredUser>(
+        `SELECT ${USER_SELECT} FROM vm_users WHERE ${AGENT_FIND_EXCLUSION} AND (display_name ILIKE $1 ESCAPE '\\' OR username ILIKE $1 ESCAPE '\\') LIMIT 20`,
         [plan.pattern]
       );
     }
 
-    res.json({ users });
+    res.json({ users: users.map((user) => visibleUser(user, authUserId)) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }
@@ -275,12 +342,16 @@ router.get("/find", async (req, res) => {
 
 router.get("/:id", async (req, res) => {
   try {
-    const user = await queryOne(
+    const authUserId = requireLookupUser(req, res);
+    if (!authUserId) return;
+    if (!allowLookup(req, res, authUserId)) return;
+
+    const user = await lookupDb.queryOne<StoredUser>(
       `SELECT ${USER_SELECT} FROM vm_users WHERE id = $1`,
       [req.params.id]
     );
     if (!user) { res.status(404).json({ error: "User not found" }); return; }
-    res.json({ user });
+    res.json({ user: visibleUser(user, authUserId) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
   }
