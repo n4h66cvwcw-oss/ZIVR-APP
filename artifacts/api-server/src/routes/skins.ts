@@ -1,12 +1,7 @@
 import { Router } from "express";
-import Anthropic from "@anthropic-ai/sdk";
+import { AI_FEATURE_DISABLED_BETA, anthropicClient, skinAiGenerationAllowed } from "../lib/ai-gate";
 
 const router = Router();
-
-const anthropic = new Anthropic({
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"] ?? "dummy",
-});
 
 const SKIN_SYSTEM_PROMPT = `You are a creative skin designer for a messaging app called ZIVR. When given a theme prompt, you generate a JSON skin configuration.
 
@@ -42,6 +37,14 @@ Design rules:
 - Be creative but keep it readable`;
 
 router.post("/generate", async (req, res) => {
+  if (!skinAiGenerationAllowed()) {
+    res.status(503).json({
+      code: AI_FEATURE_DISABLED_BETA,
+      error: "Skin generation is not available in the beta",
+    });
+    return;
+  }
+
   try {
     const { prompt } = req.body as { prompt?: string };
     if (!prompt || typeof prompt !== "string") {
@@ -49,6 +52,7 @@ router.post("/generate", async (req, res) => {
       return;
     }
 
+    const anthropic = anthropicClient();
     const message = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 8192,
@@ -62,7 +66,7 @@ router.post("/generate", async (req, res) => {
     });
 
     const block = message.content[0];
-    if (block.type !== "text") {
+    if (block?.type !== "text" || !block.text) {
       res.status(500).json({ error: "Unexpected AI response" });
       return;
     }

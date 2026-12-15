@@ -45,11 +45,24 @@ export function childContentAiAllowed(env: NodeJS.ProcessEnv = process.env): boo
  * Optional chat-export appendix. Off unless CHAT_EXPORT_AI_APPENDIX is
  * exactly "true" or "1", and still off when no real key is configured.
  */
-export function chatExportAiAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env["CHAT_EXPORT_AI_APPENDIX"];
-  const enabled = raw === "true" || raw === "1";
-  return enabled && anthropicApiKey(env) != null;
+function flagOn(env: NodeJS.ProcessEnv, name: string): boolean {
+  const raw = env[name];
+  return raw === "true" || raw === "1";
 }
+
+export function chatExportAiAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return flagOn(env, "CHAT_EXPORT_AI_APPENDIX") && anthropicApiKey(env) != null;
+}
+
+/**
+ * Skin generation. Off unless SKIN_AI_GENERATION is exactly "true" or "1",
+ * and still off when no real key is configured. No other provider is used.
+ */
+export function skinAiGenerationAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return flagOn(env, "SKIN_AI_GENERATION") && anthropicApiKey(env) != null;
+}
+
+export const AI_FEATURE_DISABLED_BETA = "AI_FEATURE_DISABLED_BETA";
 
 export function anthropicClient(env: NodeJS.ProcessEnv = process.env): AnthropicClient {
   if (clientForTests) return clientForTests;
