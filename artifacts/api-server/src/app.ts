@@ -8,6 +8,7 @@ import gptActionsRouter from "./routes/gpt-actions";
 import calendarProposalsRouter from "./routes/calendar-proposals";
 import { logger } from "./lib/logger";
 import { MAX_MESSAGE_REQUEST_BYTES } from "./lib/message-content";
+import { rejectBannedUser } from "./lib/moderation";
 
 const app: Express = express();
 
@@ -35,6 +36,7 @@ app.use(cors());
 app.use(express.json({ limit: MAX_MESSAGE_REQUEST_BYTES }));
 app.use(express.urlencoded({ extended: true, limit: MAX_MESSAGE_REQUEST_BYTES }));
 
+app.use("/api", rejectBannedUser);
 app.use("/api", router);
 // External agents call /v1 directly. The same routers are also mounted at /api/v1.
 app.use("/v1/sub-profiles", subProfilesRouter);

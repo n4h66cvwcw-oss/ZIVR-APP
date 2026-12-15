@@ -38,6 +38,7 @@ import {
   shouldMarkCheckinRepliesRead,
 } from "@/utils/checkin-state";
 import { imageMediaFromParts, type ServerImageMedia } from "@/utils/message-outbox";
+import { directChatHiddenByBlock } from "@/utils/safety";
 import {
   hasServerMessage,
   localMessageFromServer,
@@ -253,6 +254,7 @@ const STORAGE_KEYS = {
   ME: "@zivr_me",
   SORT_MODE: "@zivr_sort_mode",
   PENDING_CHECKINS: "@zivr_pending_checkins",
+  BLOCKED: "@zivr_blocked_user_ids",
 };
 const scopedStorageKey = (key: string, userId: string | null) => userId ? `${key}:${userId}` : key;
 
@@ -446,6 +448,9 @@ interface MessagingContextValue {
   getDecryptedMessages: (chatId: string) => Message[];
   searchMessages: (filter: SearchFilter) => Array<Message & { chatName: string }>;
   generateChatPdfHtml: (chatId: string, options?: PdfExportOptions) => string;
+  blockedUserIds: string[];
+  rememberBlockedUser: (userId: string) => void;
+  forgetBlockedUser: (userId: string) => void;
 }
 
 const MessagingContext = createContext<MessagingContextValue | null>(null);
@@ -501,6 +506,9 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const {
     serverUserId,
     onNewMessage,
+    onMessageHidden,
+    onMessageRemoved,
+    listBlockedUsers,
     sendServerMessage,
     fetchMessages,
     getOrCreateDirectChat,
@@ -543,12 +551,85 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const chatsRef = useRef(chats);
   const messagesRef = useRef(messages);
   const broadcastsRef = useRef(broadcasts);
+  const [blockedIds, setBlockedIds] = useState<ReadonlySet<string>>(new Set());
+  const blockedIdsRef = useRef(blockedIds);
+  blockedIdsRef.current = blockedIds;
   const readInFlightRef = useRef<Set<string>>(new Set());
   const missedNotificationMessages = useRef<NotificationMessage[]>([]);
   const missedNotificationFlushScheduled = useRef(false);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { broadcastsRef.current = broadcasts; }, [broadcasts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void AsyncStorage.getItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId)).then((raw) => {
+      if (cancelled || !raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      setBlockedIds(new Set(parsed.filter((id): id is string => typeof id === "string")));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [serverUserId]);
+
+  useEffect(() => {
+    if (!serverUserId) return;
+    let cancelled = false;
+    void listBlockedUsers().then((rows) => {
+      if (cancelled || !rows) return;
+      const next = new Set(rows.map((row) => row.userId));
+      setBlockedIds(next);
+      AsyncStorage.setItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId), JSON.stringify([...next])).catch(() => {});
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [serverUserId, listBlockedUsers]);
+
+  const rememberBlockedUser = useCallback((userId: string) => {
+    setBlockedIds((prev) => {
+      if (prev.has(userId)) return prev;
+      const next = new Set(prev);
+      next.add(userId);
+      AsyncStorage.setItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId), JSON.stringify([...next])).catch(() => {});
+      return next;
+    });
+  }, [serverUserId]);
+
+  const forgetBlockedUser = useCallback((userId: string) => {
+    setBlockedIds((prev) => {
+      if (!prev.has(userId)) return prev;
+      const next = new Set(prev);
+      next.delete(userId);
+      AsyncStorage.setItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId), JSON.stringify([...next])).catch(() => {});
+      return next;
+    });
+  }, [serverUserId]);
+
+  useEffect(() => {
+    const unsubHidden = onMessageHidden((data) => {
+      seenMessageIds.current.add(data.messageId);
+    });
+    const unsubRemoved = onMessageRemoved((data) => {
+      seenMessageIds.current.add(data.messageId);
+      setMessages((prev) => {
+        const list = prev[data.chatId];
+        if (!list) return prev;
+        const updated = {
+          ...prev,
+          [data.chatId]: list.map((message) =>
+            message.id === data.messageId
+              ? { ...message, text: "", deleted: true, imageAttachment: undefined }
+              : message
+          ),
+        };
+        AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+        return updated;
+      });
+    });
+    return () => {
+      unsubHidden();
+      unsubRemoved();
+    };
+  }, [onMessageHidden, onMessageRemoved]);
 
   // Always-current server user id without stale closure captures.
   const serverUserIdRef = useRef(serverUserId);
@@ -681,6 +762,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsub = onNewMessage((msg, delivery: MessageDelivery = "live") => {
+      if (msg.hidden || blockedIdsRef.current.has(msg.senderId)) {
+        seenMessageIds.current.add(msg.id);
+        return;
+      }
       if (sentLocalIds.current.has(msg.localId ?? "")) {
         sentLocalIds.current.delete(msg.localId!);
         return;
@@ -1268,8 +1353,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const getChatMessages = useCallback(
-    (chatId: string) => messages[chatId] || [],
-    [messages]
+    (chatId: string) => (messages[chatId] || []).filter((message) => !message.deleted && !blockedIds.has(message.senderId)),
+    [messages, blockedIds]
   );
 
   const replaceChatMessages = useCallback(async (chatId: string, msgs: Message[]) => {
@@ -1295,7 +1380,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const getDecryptedMessages = useCallback(
     (chatId: string): Message[] => {
       const chat = chats.find((c) => c.id === chatId);
-      const msgs = messages[chatId] || [];
+      const msgs = (messages[chatId] || []).filter((message) => !message.deleted && !blockedIds.has(message.senderId));
       if (!chat?.isEncrypted || !chat.encryptionKey) return msgs;
       return msgs.map((m) => ({
         ...m,
@@ -1305,7 +1390,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           : undefined,
       }));
     },
-    [chats, messages]
+    [chats, messages, blockedIds]
   );
 
   const getBroadcastsForGroup = useCallback(
@@ -1774,6 +1859,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const existing = prev[chatId] ?? [];
       const additions: Message[] = [];
       for (const row of rows) {
+        if (row.hidden || blockedIdsRef.current.has(row.senderId)) {
+          seenMessageIds.current.add(row.id);
+          continue;
+        }
         if (hasServerMessage(existing, row) || hasServerMessage(additions, row)) {
           seenMessageIds.current.add(row.id);
           continue;
@@ -2304,7 +2393,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     () => ({
       myId,
       contacts,
-      chats,
+      chats: chats.filter((chat) => !directChatHiddenByBlock(chat.type, chat.participantIds, myId, blockedIds)),
       messages,
       checkInGroups,
       broadcasts,
@@ -2351,11 +2440,17 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       getDecryptedMessages,
       searchMessages,
       generateChatPdfHtml,
+      blockedUserIds: [...blockedIds],
+      rememberBlockedUser,
+      forgetBlockedUser,
     }),
     [
       contacts,
       chats,
       messages,
+      blockedIds,
+      rememberBlockedUser,
+      forgetBlockedUser,
       checkInGroups,
       broadcasts,
       sortMode,

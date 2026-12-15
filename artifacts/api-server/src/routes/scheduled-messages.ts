@@ -11,6 +11,7 @@ import {
   MAX_GROUP_MEMBERS,
 } from "../lib/approvals";
 import { logger } from "../lib/logger";
+import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "../lib/blocks";
 
 const router = Router();
 const MIN_LEAD_MS = 30_000;
@@ -120,6 +121,9 @@ async function getChatPermission(chatId: string, senderId: string) {
           ? "This contact has been blocked by a parent."
           : "Waiting for parent approval before scheduling messages to this contact." };
       }
+      if (await eitherUserBlocked(senderId, other.user_id)) {
+        return { allowed: false as const, status: 403, error: CANT_MESSAGE_THIS_USER };
+      }
     }
   } else {
     if (members.length > MAX_GROUP_MEMBERS) {
@@ -133,7 +137,7 @@ async function getChatPermission(chatId: string, senderId: string) {
         : "Waiting for parent approval before scheduling messages in this group." };
     }
   }
-  return { allowed: true as const, chatName: chat.name };
+  return { allowed: true as const, chatName: chat.name, type: chat.type };
 }
 
 router.get("/", async (req, res) => {
@@ -343,6 +347,8 @@ export async function dispatchDueMessages(options: { senderId?: string } = {}) {
         type: "text",
         createdAt,
       };
+      // Same push payload as live sends. Blockers are omitted inside
+      // pushTokensForChat, and fanoutMessage emits message:hidden to them.
       await fanoutMessage(outgoing);
       void checkContentForChild(messageId, item.chat_id, item.sender_id, item.text);
 

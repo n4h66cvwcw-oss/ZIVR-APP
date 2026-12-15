@@ -17,6 +17,7 @@ import type { Server as SocketServer } from "socket.io";
 import { query, queryOne } from "./db";
 import { serializedMessageFromRow, type MessageMedia } from "./message-content";
 import { PUSH_TOKENS_FOR_CHAT_SQL, foregroundUserIds, selectPushTokens } from "./presence-push";
+import { blockerIdsAmong } from "./blocks";
 
 export const REALTIME_CHANNEL = "zivr_realtime";
 export const INSTANCE_ID = randomUUID();
@@ -119,8 +120,29 @@ async function memberRooms(chatId: string): Promise<string[]> {
 async function emitMessageLocally(msg: FanoutMessage): Promise<void> {
   if (!io) return;
   if (!markEmitted(msg.id)) return; // already delivered by bus or tail
-  const rooms = await memberRooms(msg.chatId);
-  io.to(rooms).emit("message:new", msg);
+  const members = await query<{ user_id: string }>(
+    `SELECT user_id FROM vm_chat_members WHERE chat_id = $1`,
+    [msg.chatId],
+  );
+  const blockedFrom = await blockerIdsAmong(msg.senderId, members.map((member) => member.user_id));
+  if (blockedFrom.size === 0) {
+    const rooms = [`chat:${msg.chatId}`, ...members.map((member) => `user:${member.user_id}`)];
+    io.to(rooms).emit("message:new", msg);
+    return;
+  }
+  // Blockers have joined the chat room, so a room broadcast would deliver the
+  // body. Send message:new per allowed member and message:hidden to blockers.
+  for (const member of members) {
+    if (blockedFrom.has(member.user_id)) {
+      io.to(`user:${member.user_id}`).emit("message:hidden", {
+        chatId: msg.chatId,
+        messageId: msg.id,
+        senderId: msg.senderId,
+      });
+      continue;
+    }
+    io.to(`user:${member.user_id}`).emit("message:new", msg);
+  }
 }
 
 async function hydrateMessage(id: string): Promise<FanoutMessage | null> {

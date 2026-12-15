@@ -28,11 +28,16 @@ export type PushSelectionContext = {
 };
 
 /** Members other than the sender. Presence columns are selected for the
- *  policy; the WHERE clause must not filter on is_online or last_seen. */
+ *  policy; the WHERE clause must not filter on is_online or last_seen.
+ *  Members who blocked the sender are excluded so a block skips the push. */
 export const PUSH_TOKENS_FOR_CHAT_SQL = `SELECT u.push_token, u.is_online, u.last_seen
      FROM vm_chat_members cm
      JOIN vm_users u ON u.id = cm.user_id
-    WHERE cm.chat_id = $1 AND cm.user_id != $2`;
+    WHERE cm.chat_id = $1 AND cm.user_id != $2
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+         WHERE b.blocker_id = u.id AND b.blocked_id = $2
+      )`;
 
 export function isExpoPushToken(token: string | null | undefined): token is string {
   return typeof token === "string" && token.startsWith("ExponentPushToken");

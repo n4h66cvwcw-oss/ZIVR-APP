@@ -54,6 +54,7 @@ import {
   type AgentTokenClaims,
 } from "./agent-crypto";
 import { writeMainProfileCalendarEvent } from "./agent-calendar";
+import { CANT_MESSAGE_THIS_USER, deliveryRefusal } from "./blocks";
 
 type ActorRow = {
   id: string;
@@ -787,6 +788,8 @@ export async function deliverSubProfileMessage(input: {
   if (!prepared.ok) return fail(400, prepared.error, "invalid");
   const limited = await enforceRateLimit(actor.id, prepared.message.media != null, Date.now());
   if (!limited.ok) return limited;
+  const refusal = await deliveryRefusal(input.chatId, actor.id);
+  if (refusal) return fail(403, refusal, refusal === CANT_MESSAGE_THIS_USER ? "user_block" : "suspended");
   const now = Date.now();
   const inserted = await queryOne<MessageRow>(
     `INSERT INTO vm_messages (chat_id, sender_id, client_id, text, type, media, created_at)
@@ -1027,6 +1030,8 @@ export async function createCalendarProposal(input: {
   }
   const limited = await enforceRateLimit(actor.id, false, Date.now());
   if (!limited.ok) return limited;
+  const refusal = await deliveryRefusal(chatId, actor.id);
+  if (refusal) return fail(403, refusal, refusal === CANT_MESSAGE_THIS_USER ? "user_block" : "suspended");
   const now = Date.now();
   const summary = proposalSummary(title, slot.startsAt, slot.endsAt);
   const client = await pool.connect();
@@ -1141,6 +1146,8 @@ export async function respondToCalendarProposal(input: {
       idempotent: true,
     };
   }
+  const refusal = await deliveryRefusal(proposal.chat_id, caller.id);
+  if (refusal) return fail(403, refusal, refusal === CANT_MESSAGE_THIS_USER ? "user_block" : "suspended");
   let calendarWrite = "dismissed";
   let todo: string | undefined;
   if (input.decision === "yes") {

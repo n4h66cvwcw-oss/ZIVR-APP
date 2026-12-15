@@ -5,6 +5,9 @@ import { attachSocket } from "./lib/socket";
 import { migrate } from "./lib/migrate";
 import { resetOnlinePresence } from "./lib/realtime-bus";
 import { startScheduledMessageDispatcher } from "./routes/scheduled-messages";
+import { warnIfSmtpUnconfigured } from "./lib/mailer";
+
+warnIfSmtpUnconfigured();
 
 const rawPort = process.env["PORT"];
 
