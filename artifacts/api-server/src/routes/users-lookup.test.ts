@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import express from "express";
-import { signToken } from "../lib/auth.ts";
+import { setAuthUserExistsForTests, signToken } from "../lib/auth.ts";
 import pool from "../lib/db.ts";
 import usersRouter, { resetUserLookupRateLimitsForTests, setUserLookupDbForTests } from "./users.ts";
 
@@ -83,10 +83,14 @@ test.before(async () => {
 
 test.beforeEach(() => {
   resetUserLookupRateLimitsForTests();
+  // Fixture ids are not vm_users rows. The deletion suite covers the real
+  // "row is gone → 401" check. This suite still requires a valid token.
+  setAuthUserExistsForTests(async () => true);
   dbReturning([other, me]);
 });
 
 test.after(async () => {
+  setAuthUserExistsForTests(null);
   setUserLookupDbForTests(null);
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));

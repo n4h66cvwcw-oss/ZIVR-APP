@@ -12,7 +12,7 @@ const router = Router();
 
 /** Verify the request is authenticated as a parent of the given child. */
 async function requireParentOf(req: Parameters<typeof getAuthUserId>[0], childId: string): Promise<string | null> {
-  const authUserId = getAuthUserId(req);
+  const authUserId = await getAuthUserId(req);
   if (!authUserId) return null;
   const link = await queryOne<{ parent_id: string }>(
     `SELECT parent_id FROM vm_parent_child WHERE parent_id = $1 AND child_id = $2`,
@@ -23,7 +23,7 @@ async function requireParentOf(req: Parameters<typeof getAuthUserId>[0], childId
 
 /** Allow either the child themself or one of their parents. */
 async function requireParentOrSelf(req: Parameters<typeof getAuthUserId>[0], childId: string): Promise<string | null> {
-  const authUserId = getAuthUserId(req);
+  const authUserId = await getAuthUserId(req);
   if (!authUserId) return null;
   if (authUserId === childId) return authUserId;
   const link = await queryOne<{ parent_id: string }>(
@@ -36,7 +36,7 @@ async function requireParentOrSelf(req: Parameters<typeof getAuthUserId>[0], chi
 // ── Content alert preferences ─────────────────────────────────────────────────
 router.get("/alert-preferences", async (req, res) => {
   try {
-    const parentId = getAuthUserId(req);
+    const parentId = await getAuthUserId(req);
     if (!parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -66,7 +66,7 @@ router.get("/alert-preferences", async (req, res) => {
 
 router.put("/alert-preferences", async (req, res) => {
   try {
-    const parentId = getAuthUserId(req);
+    const parentId = await getAuthUserId(req);
     if (!parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -114,7 +114,7 @@ router.post("/children", async (req, res) => {
       return;
     }
 
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -181,7 +181,7 @@ router.get("/children", async (req, res) => {
   try {
     const { parentId } = req.query as { parentId: string };
     if (!parentId) { res.status(400).json({ error: "parentId required" }); return; }
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;

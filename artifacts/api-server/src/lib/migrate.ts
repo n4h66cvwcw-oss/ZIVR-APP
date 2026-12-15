@@ -1,4 +1,5 @@
 import { query } from "./db";
+import { ensureModerationRecordsSurviveUserDelete } from "./delete-account";
 import { migrateUserEmail } from "./user-email-migrate";
 
 export async function migrate(): Promise<void> {
@@ -402,7 +403,6 @@ export async function migrate(): Promise<void> {
       ON vm_calendar_proposals (chat_id, created_at DESC)
   `);
 
-
   // App Store Guideline 1.2: user-level block, distinct from parental contact approval.
   await query(`
     CREATE TABLE IF NOT EXISTS user_blocks (
@@ -534,4 +534,34 @@ export async function migrate(): Promise<void> {
   await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT false`);
   await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS banned_at BIGINT`);
   await query(`ALTER TABLE vm_messages ADD COLUMN IF NOT EXISTS deleted_at BIGINT`);
+
+  // Non-CSAM report evidence. These columns are copies, not foreign keys, so
+  // scrubbing or deleting the live message cannot erase what was reported.
+  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS message_text TEXT`);
+  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS media_ref TEXT`);
+  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS sender_snapshot_id UUID`);
+  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS chat_snapshot_id UUID`);
+  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS message_created_at BIGINT`);
+
+  await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS legal_hold BOOLEAN NOT NULL DEFAULT false`);
+
+  // Retention: keep each ledger row for 3 years from deleted_at.
+  // This migration does not purge. A later legal runbook deletes expired rows.
+  // deleted_by is 'user' for in-app self-delete and 'legal' for a future purge.
+  await query(`
+    CREATE TABLE IF NOT EXISTS vm_account_deletion_ledger (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL,
+      created_at BIGINT NOT NULL,
+      account_type TEXT,
+      deleted_at BIGINT NOT NULL,
+      deleted_by TEXT NOT NULL CHECK (deleted_by IN ('user', 'legal'))
+    )
+  `);
+  await query(`
+    COMMENT ON TABLE vm_account_deletion_ledger IS
+    'Metadata-only account deletion log. Retain each row for 3 years from deleted_at. No name, email, phone, username, or message content. No purge job in this schema.'
+  `);
+
+  await ensureModerationRecordsSurviveUserDelete();
 }

@@ -47,7 +47,7 @@ async function canCreateAppendix(userId: string): Promise<boolean> {
 }
 
 router.post("/chat-export-summary", async (req, res) => {
-  const userId = getAuthUserId(req);
+  const userId = await getAuthUserId(req);
   if (!userId) {
     res.status(401).json({ error: "Invalid or missing auth token" });
     return;
