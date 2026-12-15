@@ -60,7 +60,8 @@ import {
   imageAttachmentFromServerMedia,
   messagePreviewText,
   reviveCachedMessage,
-  coerceEpochMillis,
+  reviveChatListTime,
+  timestampFromRecord,
 } from "@/utils/message-time";
 
 export type AudioAttachment = {
@@ -492,8 +493,9 @@ function imageForLocalCache(image: ImageAttachment): ImageAttachment {
 }
 
 /** Server row → local message, keeping reaction ids and the image data URL. */
-function inboundMessageFromServer(msg: ServerMessage): Message {
-  const timestamp = coerceEpochMillis(msg.createdAt);
+function inboundMessageFromServer(msg: ServerMessage, fallbackNow = false): Message {
+  const parsed = timestampFromRecord(msg);
+  const timestamp = Number.isFinite(parsed) && parsed > 0 ? parsed : (fallbackNow ? Date.now() : 0);
   const base = localFieldsFromServerMessage({
     id: msg.id,
     chatId: msg.chatId,
@@ -591,6 +593,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const imageUploadGate = useRef({ busy: false });
   // Bytes for a failed photo, kept off the message cache so retry can resubmit.
   const failedMediaRef = useRef<Map<string, ServerImageMedia>>(new Map());
+  // localId -> server createdAt, when the echo arrives before the optimistic row is saved.
+  const pendingEchoTimestamps = useRef<Map<string, number>>(new Map());
   const pendingReactionWrites = useRef<ReactionWrite[]>([]);
   const refreshServerReactionsRef = useRef<(chatId: string) => void>(() => {});
   // Synchronous guard: message IDs that have already been dispatched into state.
@@ -795,6 +799,41 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
   }
 
+  function adoptServerTimestamp(msg: ServerMessage) {
+    const ts = timestampFromRecord(msg);
+    const clientId = msg.localId ?? msg.clientId;
+    if (!(Number.isFinite(ts) && ts > 0)) return;
+    if (clientId) pendingEchoTimestamps.current.set(clientId, ts);
+    const list = messagesRef.current[msg.chatId];
+    if (!list?.length) return;
+    let changed = false;
+    const next = list.map((message) => {
+      const matches = message.id === msg.id
+        || message.serverMessageId === msg.id
+        || (!!clientId && (message.id === clientId || message.localId === clientId));
+      if (!matches) return message;
+      const local = timestampFromRecord(message);
+      if (Number.isFinite(local) && local > 0) return message;
+      changed = true;
+      return { ...message, timestamp: ts };
+    });
+    if (!changed) return;
+    const updated = { ...messagesRef.current, [msg.chatId]: next };
+    messagesRef.current = updated;
+    setMessages(updated);
+    AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+    setChats((prev) => {
+      const chatsNext = prev.map((chat) => {
+        if (chat.id !== msg.chatId) return chat;
+        const current = timestampFromRecord({ timestamp: chat.lastMessageTime });
+        if (Number.isFinite(current) && current >= ts) return chat;
+        return { ...chat, lastMessageTime: ts };
+      });
+      AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsNext)).catch(() => {});
+      return chatsNext;
+    });
+  }
+
   useEffect(() => {
     const unsub = onNewMessage((msg, delivery: MessageDelivery = "live") => {
       const clientId = msg.localId ?? msg.clientId;
@@ -809,6 +848,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       // a second bubble with the server uuid.
       if (isOwnEcho || hasServerMessage(messagesRef.current, msg.chatId, msg.id, clientId)) {
         seenMessageIds.current.add(msg.id);
+        adoptServerTimestamp(msg);
         queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
         return;
       }
@@ -833,7 +873,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       }
       seenMessageIds.current.add(msg.id);
       const chatId = msg.chatId;
-      const newMsg: Message = inboundMessageFromServer(msg);
+      const newMsg: Message = inboundMessageFromServer(msg, true);
       const { preview, timestamp } = inboundPreview(msg, newMsg);
       setMessages((prev) => {
         const existing = prev[chatId] || [];
@@ -1012,7 +1052,19 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         const merged = [...prev];
         let changed = false;
         for (const sc of serverChats) {
-          if (merged.some((c) => c.id === sc.id)) continue;
+          const serverTime = sc.lastMessageAt && sc.lastMessageAt > 0 ? sc.lastMessageAt : 0;
+          const existingIndex = merged.findIndex((c) => c.id === sc.id);
+          if (existingIndex >= 0) {
+            const current = merged[existingIndex];
+            if (!current || !(serverTime > (current.lastMessageTime ?? 0))) continue;
+            merged[existingIndex] = {
+              ...current,
+              lastMessageTime: serverTime,
+              lastMessage: sc.lastMessage?.trim() ? sc.lastMessage : "📷 Photo",
+            };
+            changed = true;
+            continue;
+          }
           const members = sc.members ?? [];
           const otherMembers = members.filter((m) => m.id !== serverUserId);
           const chatName =
@@ -1024,9 +1076,13 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             type: sc.type,
             name: chatName,
             participantIds: members.map((m) => m.id),
-            createdAt: sc.lastMessageAt ?? Date.now(),
+            createdAt: serverTime || Date.now(),
             unreadCount: 0,
             isServerChat: true,
+            ...(serverTime ? {
+              lastMessageTime: serverTime,
+              lastMessage: sc.lastMessage?.trim() ? sc.lastMessage : "📷 Photo",
+            } : {}),
           });
           changed = true;
         }
@@ -1186,7 +1242,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       if (chatsStr) {
         const loadedChats: Chat[] = JSON.parse(chatsStr);
         const hasBetaChat = loadedChats.some((c) => c.id === BETA_CHAT_ID);
-        const finalChats = hasBetaChat ? loadedChats : [BETA_CHAT, ...loadedChats];
+        const finalChats = (hasBetaChat ? loadedChats : [BETA_CHAT, ...loadedChats]).map((chat) => {
+          const lastMessageTime = reviveChatListTime(chat.lastMessageTime);
+          return lastMessageTime === chat.lastMessageTime ? chat : { ...chat, lastMessageTime };
+        });
         hydratedChats = finalChats;
         setChats(finalChats);
         if (!hasBetaChat) {
@@ -1266,7 +1325,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         seenMessageIds.current.add(msg.id);
         const chatId = msg.chatId;
         const existing = finalMsgs[chatId] || [];
-        const newMsg: Message = inboundMessageFromServer(msg);
+        const newMsg: Message = inboundMessageFromServer(msg, true);
         finalMsgs = { ...finalMsgs, [chatId]: [...existing, newMsg] };
         bufferedForChats.push(msg);
         if (delivery === "missed") {
@@ -1304,7 +1363,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             const isActiveChat = activeChatIdRef.current === chatId;
             const shouldCount = !isOwnMessage && !isActiveChat;
             const chat = updated.find((c) => c.id === chatId);
-            const incoming = inboundMessageFromServer(msg);
+            const incoming = inboundMessageFromServer(msg, true);
             const { preview, timestamp } = inboundPreview(msg, incoming);
             if (!chat) {
               const placeholder: Chat = {
@@ -1358,7 +1417,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         }
         seenMessageIds.current.add(msg.id);
         const chatId = msg.chatId;
-        const newMsg: Message = inboundMessageFromServer(msg);
+        const newMsg: Message = inboundMessageFromServer(msg, true);
         const { preview, timestamp } = inboundPreview(msg, newMsg);
         if (hasServerMessage(messagesRef.current, chatId, msg.id, clientId)) {
           queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
@@ -1948,6 +2007,9 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
       const linkedServerId = serverIdsByLocalId.current.get(id);
       if (linkedServerId) msg.serverMessageId = linkedServerId;
+      const echoedAt = pendingEchoTimestamps.current.get(id);
+      if (echoedAt && echoedAt > 0) msg.timestamp = echoedAt;
+      else if (!(msg.timestamp > 0)) msg.timestamp = Date.now();
 
       const base = messagesRef.current;
       const chatMessages = base[chatId] || [];
@@ -2036,9 +2098,16 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       seenMessageIds.current.add(row.id);
       if (matchIndex >= 0) {
         const current = nextList[matchIndex];
-        if (!current.imageAttachment && incoming.imageAttachment) {
+        const localTs = timestampFromRecord(current);
+        const needsTime = !(Number.isFinite(localTs) && localTs > 0) && incoming.timestamp > 0;
+        const needsImage = !current.imageAttachment && !!incoming.imageAttachment;
+        if (needsTime || needsImage) {
           if (nextList === existing) nextList = existing.slice();
-          nextList[matchIndex] = { ...current, imageAttachment: incoming.imageAttachment };
+          nextList[matchIndex] = {
+            ...current,
+            ...(needsImage ? { imageAttachment: incoming.imageAttachment } : {}),
+            ...(needsTime ? { timestamp: incoming.timestamp } : {}),
+          };
           changed = true;
         }
         continue;
@@ -2046,7 +2115,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       if (additionMatch) continue;
       additions.push(incoming);
     }
-    const merged = additions.length
+    const merged = additions.length || changed
       ? [...nextList, ...additions].sort((a, b) => a.timestamp - b.timestamp)
       : nextList;
     const base = merged === existing ? prev : { ...prev, [chatId]: merged };
