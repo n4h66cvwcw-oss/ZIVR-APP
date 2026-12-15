@@ -4,20 +4,24 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
-    "dev": "node scripts/patch-expo-cli.js && EXPO_PACKAGER_PROXY_URL=https://$REPLIT_EXPO_DEV_DOMAIN EXPO_PUBLIC_DOMAIN=$REPLIT_DEV_DOMAIN EXPO_PUBLIC_REPL_ID=$REPL_ID REACT_NATIVE_PACKAGER_HOSTNAME=$REPLIT_DEV_DOMAIN pnpm exec expo start --localhost --port $PORT",
+    "dev": "node scripts/patch-expo-cli.js && pnpm exec expo start --port $PORT",
     "build": "node scripts/build.js",
     "serve": "node server/serve.js",
     "test:language": "node --experimental-strip-types --test utils/registration.test.ts utils/language-sync.test.ts utils/server-identity.test.ts",
     "test:notifications": "node --experimental-strip-types --test utils/notification-policy.test.ts utils/expo-project-id.test.ts && node scripts/run-messaging-provider-notification-test.js",
     "test:reactions": "node --experimental-strip-types --test utils/message-reactions.test.ts && node scripts/run-messaging-provider-notification-test.js context/MessagingContext.reactions.test.tsx",
     "test:messages": "node --experimental-strip-types --test utils/message-delivery.test.ts",
+    "test:safety": "node --experimental-strip-types --test utils/safety.test.ts",
     "test:recovery": "node --experimental-strip-types --test utils/recovery-email.test.ts",
     "test:socket": "node --experimental-strip-types --test utils/socket-session.test.ts",
     "test:contacts": "node --experimental-strip-types --test utils/contact-sync.test.ts utils/invite-picker.test.ts",
     "test:time-lock": "node --experimental-strip-types --test utils/time-lock-gate.test.ts",
+    "test:crypto": "node --experimental-strip-types --test utils/crypto.test.ts",
     "test:checkins": "node --experimental-strip-types --test utils/checkin-state.test.ts",
+    "test:hardening": "node --experimental-strip-types --test utils/endpoint-config.test.ts utils/chat-ai.test.ts utils/no-hardcoded-hosts.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "postinstall": "node scripts/patch-expo-cli.js"
+    "postinstall": "node scripts/patch-expo-cli.js",
+    "test:account-deletion": "node --experimental-strip-types --test utils/account-deletion.test.ts"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
@@ -29,7 +33,6 @@
     "@stardazed/streams-text-encoding": "^1.0.2",
     "@tanstack/react-query": "catalog:",
     "@testing-library/react-native": "^13.3.3",
-    "@types/crypto-js": "^4.2.2",
     "@types/react": "~19.1.10",
     "@types/react-dom": "~19.1.7",
     "@types/react-test-renderer": "19.1.0",
@@ -71,8 +74,8 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
-    "crypto-js": "^4.2.0",
     "expo-audio": "^1.1.1",
+    "expo-crypto": "~15.0.8",
     "expo-build-properties": "^55.0.10",
     "expo-camera": "~17.0.10",
     "expo-contacts": "^15.0.11",

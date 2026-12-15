@@ -17,6 +17,13 @@ import {
 import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
+import { EndpointConfigError, requireConfiguredEndpoints } from "@/utils/endpoint-config";
+import {
+  clearStoredAccountData,
+  performAccountDeletion,
+  SECURE_SERVER_IDENTITY_KEY,
+  type AccountDeletionResult,
+} from "@/utils/account-deletion";
 import {
   SESSION_INVALID_MESSAGE,
   pickRehydratedAuthToken,
@@ -33,6 +40,14 @@ import {
   type ServerImageMedia,
 } from "@/utils/message-outbox";
 import { coerceEpochMillis } from "@/utils/message-time";
+import {
+  createBlock,
+  createReport,
+  fetchBlocks,
+  removeBlock,
+  type BlockedUser,
+  type ReportInput,
+} from "@/utils/safety";
 import {
   JOIN_ACK_TIMEOUT_MS,
   MAX_JOIN_ATTEMPTS,
@@ -81,6 +96,8 @@ export type ServerMessage = {
   clientId?: string;
   reactions?: Record<string, string[]>;
   media?: ServerImageMedia | null;
+  /** Group history: viewer blocked this sender, so the body is withheld. */
+  hidden?: boolean;
 };
 
 /** REST response and `message:reaction` fanout. `reactions` is the full map after the toggle. */
@@ -101,6 +118,8 @@ export type ServerChat = {
   description: string | null;
   lastMessageAt: number | null;
   members: Array<{ id: string; displayName: string; avatar: string | null; isOnline: boolean }>;
+  /** True when any member is a child or has an unknown account type. */
+  hasChildMember?: boolean;
 };
 
 export type ServerCheckInReply = {
@@ -157,7 +176,7 @@ type MessageHandler = (msg: ServerMessage, delivery: MessageDelivery) => void;
 type MessageBlockedHandler = (data: {
   chatId: string;
   localId?: string;
-  status: "pending" | "blocked" | "group_limit";
+  status: "pending" | "blocked" | "group_limit" | "user_block";
   message: string;
 }) => void;
 
@@ -254,6 +273,18 @@ interface ServerContextValue {
   previousUserId: string | null;
   /** Restore the identity that was active before the last switchActiveUser. */
   switchBackToPreviousUser: () => Promise<boolean>;
+  /**
+   * Permanently delete the signed-in account. Local data is cleared only after
+   * the server returns 2xx.
+   */
+  deleteAccount: (input: {
+    confirmation: string;
+    recoveryCode?: string;
+    deleteChildAccounts?: boolean;
+    username?: string | null;
+  }) => Promise<AccountDeletionResult>;
+  /** Remove this device's session. The account stays on the server. */
+  signOut: () => Promise<void>;
   createServerGroupChat: (myUserId: string, name: string, memberIds: string[]) => Promise<GroupChatResult>;
   fetchMessages: (chatId: string, before?: number) => Promise<ServerMessage[]>;
   sendServerMessage: (
@@ -289,12 +320,13 @@ interface ServerContextValue {
   onTyping: (handler: (data: { chatId: string; userId: string; name: string; typing: boolean; emoji?: string }) => void) => () => void;
   emitChatRead: (chatId: string, userId: string) => void;
   onReadReceipt: (handler: ReadReceiptHandler) => () => void;
-  translateMessage: (text: string, targetLanguage: string, sourceLanguage?: string) => Promise<string>;
+  translateMessage: (text: string, targetLanguage: string, sourceLanguage?: string, chatId?: string) => Promise<string>;
   getSuggestedReply: (opts: {
     messages: Array<{ sender: "me" | "them"; senderName?: string; text: string }>;
     chatName?: string;
     myName?: string;
     recipientLanguage?: string;
+    chatId?: string;
   }) => Promise<string>;
   exportServerChatAsText: (chatId: string) => Promise<string | null>;
   exportServerChat: (chatId: string) => Promise<{
@@ -303,6 +335,7 @@ interface ServerContextValue {
   } | null>;
   summarizeChatForExport: (opts: {
     chatName?: string;
+    chatId?: string;
     format: "summary" | "bullets";
     messages: Array<{ senderName?: string; text: string; timestamp?: number }>;
   }) => Promise<{ appendix: string; sourceTruncated: boolean } | null>;
@@ -310,6 +343,12 @@ interface ServerContextValue {
   listBackups: () => Promise<ChatBackupMeta[]>;
   restoreBackup: (localChatId: string) => Promise<string | null>;
   deleteBackup: (localChatId: string) => Promise<void>;
+  reportContent: (input: ReportInput) => Promise<{ ok: true } | { ok: false; error: string }>;
+  blockUser: (userId: string) => Promise<boolean>;
+  unblockUser: (userId: string) => Promise<boolean>;
+  listBlockedUsers: () => Promise<BlockedUser[] | null>;
+  onMessageHidden: (handler: (data: { chatId: string; messageId: string; senderId: string }) => void) => () => void;
+  onMessageRemoved: (handler: (data: { chatId: string; messageId: string }) => void) => () => void;
 }
 
 const ServerContext = createContext<ServerContextValue | null>(null);
@@ -317,12 +356,10 @@ const ServerContext = createContext<ServerContextValue | null>(null);
 const SERVER_USER_KEY = "@zivr_server_user_id";
 
 const SERVER_TOKEN_KEY = "@zivr_server_auth_token";
-// Stored in the OS credential store so an authenticated account can be
-// recovered after app-local AsyncStorage is cleared by a reinstall.
-const SECURE_SERVER_IDENTITY_KEY = "@zivr_server_identity";
+// SECURE_SERVER_IDENTITY_KEY lives in account-deletion.ts so sign-out and
+// account deletion clear the same OS credential-store record.
 // The identity that was active before the last account switch (parent handoff)
 const PREVIOUS_IDENTITY_KEY = "@zivr_previous_identity";
-const PRODUCTION_API = "https://echo-stream.replit.app/api";
 const REGISTRATION_TIMEOUT_MS = 15_000;
 
 async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
@@ -336,17 +373,11 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
 }
 
 function getApiBase(): string {
-  const override = process.env["EXPO_PUBLIC_API_URL"];
-  if (override) return override;
-  const domain = process.env["EXPO_PUBLIC_DOMAIN"];
-  if (domain) return `https://${domain}/api`;
-  return PRODUCTION_API;
+  return requireConfiguredEndpoints().apiBase;
 }
 
 function getSocketUrl(): string {
-  const domain = process.env["EXPO_PUBLIC_DOMAIN"];
-  if (domain) return `https://${domain}`;
-  return "https://echo-stream.replit.app";
+  return requireConfiguredEndpoints().socketUrl;
 }
 
 const SOCKET_DIAGNOSTICS_ENABLED =
@@ -391,6 +422,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const readReceiptHandlers = useRef<Set<ReadReceiptHandler>>(new Set());
   const reactionHandlers = useRef<Set<MessageReactionHandler>>(new Set());
   const messageBlockedHandlers = useRef<Set<MessageBlockedHandler>>(new Set());
+  const messageHiddenHandlers = useRef<Set<(data: { chatId: string; messageId: string; senderId: string }) => void>>(new Set());
+  const messageRemovedHandlers = useRef<Set<(data: { chatId: string; messageId: string }) => void>>(new Set());
   const contactRequestHandlers = useRef<Set<ContactRequestHandler>>(new Set());
   const contactApprovedHandlers = useRef<Set<ContactApprovedHandler>>(new Set());
   const timeOverrideHandlers = useRef<Set<TimeOverrideHandler>>(new Set());
@@ -691,7 +724,15 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
     if (socketRef.current) teardownSocket();
 
-    const serverUrl = getSocketUrl();
+    let serverUrl: string;
+    try {
+      serverUrl = getSocketUrl();
+    } catch (error) {
+      if (!(error instanceof EndpointConfigError)) {
+        console.warn("[ServerContext] socket URL unavailable", error);
+      }
+      return;
+    }
     socketDiagnostics = emptyDiagnostics(serverUrl);
     updateDiagnostics({ userId, lastSeenMessageAt: lastSeenMessageAtRef.current }, "connectSocket");
     void loadLastSeen(userId);
@@ -803,10 +844,20 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     socket.on("message:blocked", (data: {
       chatId: string;
       localId?: string;
-      status: "pending" | "blocked" | "group_limit";
+      status: "pending" | "blocked" | "group_limit" | "user_block";
       message: string;
     }) => {
       messageBlockedHandlers.current.forEach((h) => h(data));
+    });
+
+    socket.on("message:hidden", (data: { chatId: string; messageId: string; senderId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageHiddenHandlers.current.forEach((h) => h(data));
+    });
+
+    socket.on("message:removed", (data: { chatId: string; messageId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageRemovedHandlers.current.forEach((h) => h(data));
     });
 
     // In-app parent notification: child attempted to contact someone new
@@ -1024,8 +1075,10 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const findUsers = useCallback(async (query: string): Promise<ServerUser[]> => {
     try {
+      const headers = await getAuthHeaders();
+      if (!headers["X-Auth-Token"]) return [];
       const q = encodeURIComponent(query.trim());
-      const res = await fetch(`${getApiBase()}/users/find?q=${q}`);
+      const res = await fetch(`${getApiBase()}/users/find?q=${q}`, { headers });
       if (!res.ok) return [];
       const data = await res.json() as { users: ServerUser[] };
       return data.users ?? [];
@@ -1107,6 +1160,59 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
   }, [updateProfile]);
+
+  const forgetLocalSession = useCallback(async () => {
+    const userId = serverUserIdRef.current;
+    const secureStore = Platform.OS === "web"
+      ? undefined
+      : { deleteItem: (key: string) => SecureStore.deleteItemAsync(key) };
+    await clearStoredAccountData(AsyncStorage, userId, secureStore);
+    authTokenRef.current = null;
+    cachedAuthToken = null;
+    serverUserIdRef.current = null;
+    outboxRef.current = [];
+    outboxInFlightRef.current.clear();
+    setServerUserId(null);
+    setPreviousUserId(null);
+    setRecoveryCodeToSave(null);
+    setRecoveryCodeNeedsReplacement(false);
+    resetRealtimeAnchors();
+    teardownSocket();
+  }, []);
+
+  const deleteAccount = useCallback(async (input: {
+    confirmation: string;
+    recoveryCode?: string;
+    deleteChildAccounts?: boolean;
+    username?: string | null;
+  }): Promise<AccountDeletionResult> => {
+    const userId = serverUserIdRef.current;
+    const authToken = authTokenRef.current;
+    if (!userId || !authToken) {
+      return { ok: false, cleared: false, status: 401, error: "You are not signed in." };
+    }
+    const result = await performAccountDeletion({
+      apiBase: getApiBase(),
+      userId,
+      authToken,
+      confirmation: input.confirmation,
+      recoveryCode: input.recoveryCode,
+      deleteChildAccounts: input.deleteChildAccounts,
+      username: input.username,
+    }, {
+      fetch: globalThis.fetch.bind(globalThis),
+      storage: AsyncStorage,
+      secureStore: Platform.OS === "web"
+        ? undefined
+        : { deleteItem: (key: string) => SecureStore.deleteItemAsync(key) },
+    });
+    if (result.ok) await forgetLocalSession();
+    return result;
+  }, [forgetLocalSession]);
+
+  const signOut = useCallback(async () => {
+    await forgetLocalSession();
+  }, [forgetLocalSession]);
 
   const onContactRequest = useCallback((handler: ContactRequestHandler) => {
     contactRequestHandlers.current.add(handler);
@@ -1210,7 +1316,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       ok: false as const,
       error: authFailed ? SESSION_INVALID_MESSAGE : (data.error ?? "Message not delivered"),
       retryable: res.status >= 500,
-      suppressed: status === "blocked" || status === "pending" || status === "group_limit",
+      suppressed: status === "blocked" || status === "pending" || status === "group_limit" || status === "user_block",
       ...(authFailed ? { code: "auth" } : status ? { code: status } : {}),
     };
   }, []);
@@ -1243,14 +1349,14 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
           return { ok: true as const };
         }
-        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit"].includes(acked.status);
+        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit", "user_block"].includes(acked.status);
         if (acked && acked.ok === false && terminal) {
           persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
           return {
             ok: false as const,
             error: acked.error ?? "Message not delivered",
             retryable: false,
-            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit",
+            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit" || acked.status === "user_block",
             code: acked.status,
           };
         }
@@ -1581,12 +1687,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const translateMessage = useCallback(
-    async (text: string, targetLanguage: string, sourceLanguage?: string): Promise<string> => {
+    async (text: string, targetLanguage: string, sourceLanguage?: string, chatId?: string): Promise<string> => {
       try {
         const res = await fetch(`${getApiBase()}/translate`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, targetLanguage, sourceLanguage }),
+          headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
+          body: JSON.stringify({ text, targetLanguage, sourceLanguage, chatId }),
         });
         if (!res.ok) return text;
         const data = await res.json() as { translatedText?: string };
@@ -1604,11 +1710,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       chatName?: string;
       myName?: string;
       recipientLanguage?: string;
+      chatId?: string;
     }): Promise<string> => {
       try {
         const res = await fetch(`${getApiBase()}/suggest-reply`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
           body: JSON.stringify(opts),
         });
         if (!res.ok) return "";
@@ -1652,6 +1759,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const summarizeChatForExport = useCallback(async (opts: {
     chatName?: string;
+    chatId?: string;
     format: "summary" | "bullets";
     messages: Array<{ senderName?: string; text: string; timestamp?: number }>;
   }) => {
@@ -1719,6 +1827,50 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const reportContent = useCallback(async (input: ReportInput) => {
+    try {
+      return await createReport(getApiBase(), await getAuthHeaders(), input);
+    } catch {
+      return { ok: false as const, error: "Network error" };
+    }
+  }, []);
+
+  const blockUser = useCallback(async (userId: string): Promise<boolean> => {
+    try {
+      const result = await createBlock(getApiBase(), await getAuthHeaders(), userId);
+      return result.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const unblockUser = useCallback(async (userId: string): Promise<boolean> => {
+    try {
+      const result = await removeBlock(getApiBase(), await getAuthHeaders(), userId);
+      return result.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const listBlockedUsers = useCallback(async (): Promise<BlockedUser[] | null> => {
+    try {
+      return await fetchBlocks(getApiBase(), await getAuthHeaders());
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const onMessageHidden = useCallback((handler: (data: { chatId: string; messageId: string; senderId: string }) => void) => {
+    messageHiddenHandlers.current.add(handler);
+    return () => { messageHiddenHandlers.current.delete(handler); };
+  }, []);
+
+  const onMessageRemoved = useCallback((handler: (data: { chatId: string; messageId: string }) => void) => {
+    messageRemovedHandlers.current.add(handler);
+    return () => { messageRemovedHandlers.current.delete(handler); };
+  }, []);
+
   const deleteBackup = useCallback(async (localChatId: string): Promise<void> => {
     const uid = serverUserIdRef.current;
     if (!uid) return;
@@ -1732,7 +1884,9 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const fetchServerUser = useCallback(async (userId: string): Promise<ServerUser | null> => {
     try {
-      const res = await fetch(`${getApiBase()}/users/${userId}`);
+      const headers = await getAuthHeaders();
+      if (!headers["X-Auth-Token"]) return null;
+      const res = await fetch(`${getApiBase()}/users/${userId}`, { headers });
       if (!res.ok) return null;
       const data = await res.json() as { user: ServerUser };
       return data.user ?? null;
@@ -1784,6 +1938,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         switchActiveUser,
         previousUserId,
         switchBackToPreviousUser,
+        deleteAccount,
+        signOut,
         createServerGroupChat,
         fetchMessages,
         sendServerMessage,
@@ -1817,6 +1973,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         listBackups,
         restoreBackup,
         deleteBackup,
+        reportContent,
+        blockUser,
+        unblockUser,
+        listBlockedUsers,
+        onMessageHidden,
+        onMessageRemoved,
       }}
     >
       {children}
