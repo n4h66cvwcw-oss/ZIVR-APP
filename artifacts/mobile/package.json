@@ -11,6 +11,7 @@
     "test:notifications": "node --experimental-strip-types --test utils/notification-policy.test.ts utils/expo-project-id.test.ts && node scripts/run-messaging-provider-notification-test.js",
     "test:reactions": "node --experimental-strip-types --test utils/message-reactions.test.ts && node scripts/run-messaging-provider-notification-test.js context/MessagingContext.reactions.test.tsx",
     "test:messages": "node --experimental-strip-types --test utils/message-delivery.test.ts",
+    "test:safety": "node --experimental-strip-types --test utils/safety.test.ts",
     "test:recovery": "node --experimental-strip-types --test utils/recovery-email.test.ts",
     "test:socket": "node --experimental-strip-types --test utils/socket-session.test.ts",
     "test:contacts": "node --experimental-strip-types --test utils/contact-sync.test.ts utils/invite-picker.test.ts",
@@ -19,7 +20,8 @@
     "test:checkins": "node --experimental-strip-types --test utils/checkin-state.test.ts",
     "test:hardening": "node --experimental-strip-types --test utils/endpoint-config.test.ts utils/chat-ai.test.ts utils/no-hardcoded-hosts.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "postinstall": "node scripts/patch-expo-cli.js"
+    "postinstall": "node scripts/patch-expo-cli.js",
+    "test:account-deletion": "node --experimental-strip-types --test utils/account-deletion.test.ts"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
