@@ -24,7 +24,7 @@ import {
 import { deliverSubProfileMessage, noteHumanCiphertext, notifyChatAgents, rejectAgentMemberSend } from "./agent-delivery";
 import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "./blocks";
 import { accountDisabledReason, isUserBanned } from "./moderation";
-import Anthropic from "@anthropic-ai/sdk";
+import { anthropicClient, childContentAiAllowed } from "./ai-gate";
 
 let ioInstance: SocketServer | null = null;
 
@@ -32,11 +32,6 @@ let ioInstance: SocketServer | null = null;
 export function getIO(): SocketServer | null {
   return ioInstance;
 }
-
-const anthropic = new Anthropic({
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"],
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-});
 
 const CONTENT_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -101,6 +96,8 @@ export async function checkContentForChild(
 ): Promise<void> {
   try {
     if (!text || text.length < 3) return;
+    // Beta default and a missing key both stop here. No other provider is tried.
+    if (!childContentAiAllowed()) return;
 
     // Find all child members of this chat (including sender if they're a child)
     const childMembers = await query<{ userId: string }>(
@@ -128,13 +125,15 @@ Message: "${text}"
 Respond with JSON only (no markdown): { "flagged": true/false, "severity": "low"|"medium"|"high", "reason": "brief explanation or null" }
 Only flag if genuinely concerning. Normal conversation should not be flagged.`;
 
+    const anthropic = anthropicClient();
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 150,
       messages: [{ role: "user", content: prompt }],
     });
 
-    const raw = response.content[0].type === "text" ? response.content[0].text.trim() : "";
+    const block = response.content[0];
+    const raw = block?.type === "text" ? (block.text ?? "").trim() : "";
     const parsed = JSON.parse(raw) as { flagged: boolean; severity: string; reason: string | null };
 
     if (!parsed.flagged) return;
