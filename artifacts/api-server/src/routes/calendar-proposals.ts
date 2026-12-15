@@ -12,7 +12,7 @@ const router = Router();
  */
 router.post("/:proposalId/respond", async (req, res) => {
   try {
-    const callerId = getAuthUserId(req);
+    const callerId = await getAuthUserId(req);
     if (!callerId) {
       sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" });
       return;

@@ -20,13 +20,13 @@ import {
 
 const router = Router();
 
-function ownerId(req: Parameters<typeof getAuthUserId>[0]): string | null {
-  return getAuthUserId(req);
+async function ownerId(req: Parameters<typeof getAuthUserId>[0]): Promise<string | null> {
+  return await getAuthUserId(req);
 }
 
 router.post("/", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await createSubProfile(userId, req.body);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -38,7 +38,7 @@ router.post("/", async (req, res) => {
 
 router.get("/", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const subProfiles = await listSubProfiles(userId);
     res.json({ subProfiles });
@@ -49,7 +49,7 @@ router.get("/", async (req, res) => {
 
 router.patch("/:id", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await updateSubProfile(userId, req.params.id, req.body);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -61,7 +61,7 @@ router.patch("/:id", async (req, res) => {
 
 router.delete("/:id", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await deleteSubProfile(userId, req.params.id);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -73,7 +73,7 @@ router.delete("/:id", async (req, res) => {
 
 router.post("/:id/upgrade", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await upgradeSubProfile(userId, req.params.id, req.body);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -85,7 +85,7 @@ router.post("/:id/upgrade", async (req, res) => {
 
 router.post("/:id/keys", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await mintApiKey(userId, req.params.id, req.body);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -97,7 +97,7 @@ router.post("/:id/keys", async (req, res) => {
 
 router.get("/:id/keys", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await listApiKeys(userId, req.params.id);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -109,7 +109,7 @@ router.get("/:id/keys", async (req, res) => {
 
 router.delete("/:id/keys/:keyId", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await revokeApiKey(userId, req.params.id, req.params.keyId);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -121,7 +121,7 @@ router.delete("/:id/keys/:keyId", async (req, res) => {
 
 router.put("/:id/webhook", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await setWebhook(userId, req.params.id, req.body);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -133,7 +133,7 @@ router.put("/:id/webhook", async (req, res) => {
 
 router.delete("/:id/webhook", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await clearWebhook(userId, req.params.id);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -145,7 +145,7 @@ router.delete("/:id/webhook", async (req, res) => {
 
 router.post("/:id/direct", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     const peerId = typeof body["peerId"] === "string" ? body["peerId"] : "";
@@ -159,7 +159,7 @@ router.post("/:id/direct", async (req, res) => {
 
 router.post("/:id/chats/:chatId", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await addAgentToChat(userId, req.params.id, req.params.chatId);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -171,7 +171,7 @@ router.post("/:id/chats/:chatId", async (req, res) => {
 
 router.delete("/:id/chats/:chatId", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const result = await removeAgentFromChat(userId, req.params.id, req.params.chatId);
     if (!result.ok) { sendFailure(res, result); return; }
@@ -183,7 +183,7 @@ router.delete("/:id/chats/:chatId", async (req, res) => {
 
 router.post("/:id/messages", async (req, res) => {
   try {
-    const userId = ownerId(req);
+    const userId = await ownerId(req);
     if (!userId) { sendFailure(res, { ok: false, status: 401, error: "Invalid or missing auth token", code: "auth" }); return; }
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     const result = await deliverSubProfileMessage({

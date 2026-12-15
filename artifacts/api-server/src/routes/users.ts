@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { query, queryOne } from "../lib/db";
 import { signToken, getAuthUserId } from "../lib/auth";
+import { deleteUserAccount } from "../lib/delete-account";
 import { normalizePreferredLanguage } from "./user-language";
 import { createRecoveryCode, hashRecoveryCode } from "../lib/recovery-code";
 import { SlidingWindowRateLimiter, clientIp } from "../lib/recover-email";
@@ -70,8 +71,8 @@ function visibleUser(user: StoredUser, viewerId: string): StoredUser | PublicUse
   };
 }
 
-function requireLookupUser(req: Request, res: Response): string | null {
-  const authUserId = getAuthUserId(req);
+async function requireLookupUser(req: Request, res: Response): Promise<string | null> {
+  const authUserId = await getAuthUserId(req);
   if (!authUserId) {
     res.status(401).json({ error: "Invalid or missing auth token" });
     return null;
@@ -182,6 +183,14 @@ router.post("/recover", async (req, res) => {
       res.status(401).json({ error: "Invalid recovery credentials" });
       return;
     }
+    const disabled = await queryOne<{ account_disabled: string | null }>(
+      `SELECT account_disabled FROM vm_users WHERE id = $1`,
+      [user.id],
+    );
+    if (disabled?.account_disabled) {
+      res.status(403).json({ error: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+      return;
+    }
 
     res.json({ user, authToken: signToken(user.id) });
   } catch (err) {
@@ -198,7 +207,7 @@ router.post("/:id/recovery-code", async (req, res) => {
   try {
     const { id } = req.params;
     const { rotate } = (req.body ?? {}) as { rotate?: boolean };
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -261,7 +270,7 @@ router.post("/:id/recovery-code", async (req, res) => {
 router.post("/:id/recovery-code/acknowledge", async (req, res) => {
   try {
     const { id } = req.params;
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -282,7 +291,7 @@ router.post("/:id/recovery-code/acknowledge", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -307,9 +316,51 @@ router.patch("/:id", async (req, res) => {
   }
 });
 
+/**
+ * Hard-delete the signed-in user's own account.
+ * Requires the caller's token plus typed DELETE (or their username).
+ * A recovery code is required when the account has one.
+ * A legal hold returns 409 LEGAL_HOLD. Child-account deletion is refused
+ * with 409 CHILD_DELETION_DISABLED, and a parent who still has children
+ * cannot delete their own account.
+ */
+router.delete("/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const authUserId = await getAuthUserId(req);
+    if (!authUserId || authUserId !== id) {
+      res.status(401).json({ error: "Invalid or missing auth token" });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      confirmation?: unknown;
+      recoveryCode?: unknown;
+      deleteChildAccounts?: unknown;
+    };
+    const result = await deleteUserAccount({
+      userId: id,
+      confirmation: body.confirmation,
+      recoveryCode: body.recoveryCode,
+      deleteChildAccounts: body.deleteChildAccounts,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.outcome ? { status: result.outcome } : {}),
+        ...(result.children ? { children: result.children } : {}),
+      });
+      return;
+    }
+    res.status(204).end();
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "error" });
+  }
+});
+
 router.get("/find", async (req, res) => {
   try {
-    const authUserId = requireLookupUser(req, res);
+    const authUserId = await requireLookupUser(req, res);
     if (!authUserId) return;
     if (!allowLookup(req, res, authUserId)) return;
 
@@ -342,7 +393,7 @@ router.get("/find", async (req, res) => {
 
 router.get("/:id", async (req, res) => {
   try {
-    const authUserId = requireLookupUser(req, res);
+    const authUserId = await requireLookupUser(req, res);
     if (!authUserId) return;
     if (!allowLookup(req, res, authUserId)) return;
 

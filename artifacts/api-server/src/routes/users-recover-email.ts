@@ -117,7 +117,7 @@ type EmailUpdateResult =
 
 async function updateOwnEmail(req: Request, rawEmail: unknown): Promise<EmailUpdateResult> {
   const id = String(req.params["id"]);
-  const authUserId = getAuthUserId(req);
+  const authUserId = await getAuthUserId(req);
   if (!authUserId || authUserId !== id) {
     return { ok: false, status: 401, body: { error: "Invalid or missing auth token" } };
   }
@@ -164,7 +164,7 @@ async function updateOwnEmail(req: Request, rawEmail: unknown): Promise<EmailUpd
 
 router.get("/:id/email", async (req, res) => {
   try {
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== req.params.id) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;

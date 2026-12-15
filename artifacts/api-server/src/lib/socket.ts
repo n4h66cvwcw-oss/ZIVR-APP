@@ -2,7 +2,7 @@ import { Server as HttpServer } from "http";
 import { Server as SocketServer, Socket } from "socket.io";
 import { query, queryOne } from "./db";
 import { messagePushData, sendExpoPush } from "./push";
-import { verifyToken } from "./auth";
+import { userStillExists, verifyToken } from "./auth";
 import { USER_AWAY_EVENT, accountIsOnline, readSocketPresence } from "./presence-push";
 import { fanoutEvent, fanoutMessage, pushTokensForChat, startRealtimeBus } from "./realtime-bus";
 import {
@@ -22,7 +22,7 @@ import {
 } from "./message-content";
 import { deliverSubProfileMessage, noteHumanCiphertext, notifyChatAgents, rejectAgentMemberSend } from "./agent-delivery";
 import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "./blocks";
-import { isUserBanned } from "./moderation";
+import { accountDisabledReason, isUserBanned } from "./moderation";
 import Anthropic from "@anthropic-ai/sdk";
 
 let ioInstance: SocketServer | null = null;
@@ -356,7 +356,9 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
       // Identity must be proven by the signed token from the socket handshake —
       // a client cannot join as an arbitrary user id.
       const tokenUserId = verifyToken(socket.handshake.auth?.["token"] as string | undefined);
-      if (!tokenUserId || tokenUserId !== userId) {
+      // The HMAC still verifies after the account row is deleted.
+      const accountLive = tokenUserId ? await userStillExists(tokenUserId).catch(() => false) : false;
+      if (!tokenUserId || tokenUserId !== userId || !accountLive) {
         // A connection that was previously joined must not retain its old
         // identity after a forged re-join attempt.
         currentUserId = null;
@@ -364,6 +366,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         return;
       }
 
+      if (await accountDisabledReason(userId)) {
+        currentUserId = null;
+        socket.emit("error", { message: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+        socket.disconnect(true);
+        return;
+      }
       if (await isUserBanned(userId)) {
         currentUserId = null;
         socket.emit("error", { message: "This account is suspended." });
@@ -683,6 +691,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         if (!senderId) {
           acknowledge?.({ ok: false, error: "Not authenticated as this sender", status: "auth" });
           socket.emit("error", { message: "Not authenticated as this sender" });
+          return;
+        }
+        if (await accountDisabledReason(senderId)) {
+          acknowledge?.({ ok: false, error: "This account is disabled.", status: "ACCOUNT_FROZEN" });
+          socket.emit("error", { message: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+          socket.disconnect(true);
           return;
         }
         if (await isUserBanned(senderId)) {
