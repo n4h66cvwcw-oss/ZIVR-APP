@@ -311,7 +311,7 @@ function StoreTab({
   onPreview: (s: SkinTheme) => void;
   colors: typeof Colors.light;
 }) {
-  const featured = skins.find((s) => s.id === "home-run-king") ?? skins[0];
+  const featured = skins.find((s) => s.id === "grand-slam") ?? skins[0];
   const rest = skins.filter((s) => s.id !== featured?.id);
 
   if (!featured) {
@@ -404,7 +404,7 @@ function AiLabTab({
 }) {
   const examples = [
     "Neon concert lights",
-    "Golden State Warriors",
+    "Basketball blue and gold",
     "Cherry Blossom Japan",
     "Cyberpunk Night City",
     "Retro basketball court",

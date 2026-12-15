@@ -1,6 +1,7 @@
-/** Saved selections used an id that included a real person's name. */
+/** Previous ids for this skin. Resolve them so a saved selection still applies. */
 export const LEGACY_SKIN_IDS: Record<string, string> = {
-  "barry-bonds": "home-run-king",
+  "barry-bonds": "grand-slam",
+  "home-run-king": "grand-slam",
 };
 
 export function resolveSkinId(id: string): string {
