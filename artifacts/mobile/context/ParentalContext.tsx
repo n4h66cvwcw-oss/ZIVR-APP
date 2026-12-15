@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getAuthHeaders } from "@/context/ServerContext";
+import { requireConfiguredEndpoints } from "@/utils/endpoint-config";
 
 export type ChildAccount = {
   id: string;
@@ -108,14 +109,8 @@ const PARENT_MODE_KEY = "@zivr_parent_mode";
 const CHILD_TOKENS_KEY = "@zivr_child_auth_tokens";
 const PARENT_USER_KEY = "@zivr_parent_user_id";
 
-const PRODUCTION_API = "https://echo-stream.replit.app/api";
-
 function getApiBase(): string {
-  const override = process.env["EXPO_PUBLIC_API_URL"];
-  if (override) return override;
-  const domain = process.env["EXPO_PUBLIC_DOMAIN"];
-  if (domain) return `https://${domain}/api`;
-  return PRODUCTION_API;
+  return requireConfiguredEndpoints().apiBase;
 }
 
 async function apiCall<T>(
