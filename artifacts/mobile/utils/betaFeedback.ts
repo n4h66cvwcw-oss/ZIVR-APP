@@ -76,11 +76,12 @@ export async function getFeedbackQueue(): Promise<FeedbackItem[]> {
  */
 async function _sendFeedbackEmail(item: FeedbackItem): Promise<void> {
   // TODO: Uncomment once the /api/beta-feedback endpoint is created and
-  //       BETA_FEEDBACK_EMAIL is set.
+  //       BETA_FEEDBACK_EMAIL is set. Import configuredEndpoints from endpoint-config.
   /*
   try {
-    const domain = process.env.EXPO_PUBLIC_DOMAIN;
-    const res = await fetch(`https://${domain}/api/beta-feedback`, {
+    const endpoints = configuredEndpoints();
+    if (!endpoints) return;
+    const res = await fetch(`${endpoints.apiBase}/beta-feedback`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

@@ -1,4 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getAuthHeaders } from "@/context/ServerContext";
+import { configuredEndpoints } from "@/utils/endpoint-config";
 import React, {
   createContext,
   useCallback,
@@ -302,14 +304,20 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     setIsGenerating(true);
     setGenerationError(null);
     try {
-      const domain = process.env["EXPO_PUBLIC_DOMAIN"];
-      const baseUrl = domain
-        ? `https://${domain}/api-server`
-        : "http://localhost:3001";
+      const endpoints = configuredEndpoints();
+      if (!endpoints) {
+        setGenerationError("Skin generation is unavailable.");
+        return null;
+      }
+      const headers = await getAuthHeaders();
+      if (!headers["X-Auth-Token"]) {
+        setGenerationError("Sign in to generate a skin.");
+        return null;
+      }
 
-      const res = await fetch(`${baseUrl}/api/skins/generate`, {
+      const res = await fetch(`${endpoints.apiBase}/skins/generate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ prompt }),
       });
 

@@ -22,6 +22,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { BETA_CHAT_ID } from "@/utils/betaFeedback";
+import { shouldHideChatAi } from "@/utils/chat-ai";
 import { useMessaging, type Message } from "@/context/MessagingContext";
 import { useServer } from "@/context/ServerContext";
 import { useCall } from "@/context/CallContext";
@@ -59,7 +60,7 @@ export default function ChatScreen() {
     setActiveChatId,
   } = useMessaging();
 
-  const { serverUserId, isConnected, onTyping, emitTyping, emitChatRead, getSuggestedReply } = useServer();
+  const { serverUserId, isConnected, onTyping, emitTyping, emitChatRead, getSuggestedReply, fetchServerUser } = useServer();
   const { profile } = useProfile();
   const [typingUsers, setTypingUsers] = useState<{ id: string; name: string; emoji?: string }[]>([]);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -80,6 +81,24 @@ export default function ChatScreen() {
   const suggestionSlide = useRef(new Animated.Value(60)).current;
 
   const chat = chats.find((c) => c.id === id);
+  const [selfAccountType, setSelfAccountType] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!serverUserId) {
+      setSelfAccountType(null);
+      return;
+    }
+    let active = true;
+    fetchServerUser(serverUserId).then((user) => {
+      if (active) setSelfAccountType(user?.accountType ?? null);
+    }).catch(() => {
+      if (active) setSelfAccountType(null);
+    });
+    return () => { active = false; };
+  }, [serverUserId, fetchServerUser]);
+  const hideChatAi = shouldHideChatAi({
+    myAccountType: selfAccountType,
+    hasChildMember: chat?.hasChildMember,
+  });
   const messages = getDecryptedMessages(id);
 
   // Tell MessagingContext this chat is currently on screen so that incoming
@@ -184,7 +203,7 @@ export default function ChatScreen() {
   );
 
   const handleAiSuggest = useCallback(async () => {
-    if (aiLoading) return;
+    if (aiLoading || hideChatAi) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setAiLoading(true);
     setAiSuggestion(null);
@@ -206,6 +225,7 @@ export default function ChatScreen() {
       chatName: chat?.name,
       myName: myDisplayName,
       recipientLanguage: chat?.recipientLanguage,
+      chatId: chat?.id,
     });
 
     setAiLoading(false);
@@ -222,7 +242,7 @@ export default function ChatScreen() {
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     }
-  }, [aiLoading, messages, myId, chat, contacts, profile.displayName, getSuggestedReply, getContactById, suggestionSlide]);
+  }, [aiLoading, hideChatAi, messages, myId, chat, contacts, profile.displayName, getSuggestedReply, getContactById, suggestionSlide]);
 
   const handleImageViewed = useCallback(
     (messageId: string) => {
@@ -523,7 +543,7 @@ export default function ChatScreen() {
           }
         />
         {/* AI Suggestion Card */}
-        {aiSuggestion && !selectionMode && (
+        {aiSuggestion && !selectionMode && !hideChatAi && (
           <Animated.View
             style={[
               chatStyles.suggestionCard,
@@ -600,7 +620,7 @@ export default function ChatScreen() {
                 <Ionicons name="time-outline" size={20} color={colors.primary} />
               </Pressable>
             )}
-            <Pressable
+            {!hideChatAi && <Pressable
               onPress={handleAiSuggest}
               hitSlop={10}
               style={[
@@ -616,7 +636,7 @@ export default function ChatScreen() {
               ) : (
                 <Text style={{ fontSize: 18 }}>✨</Text>
               )}
-            </Pressable>
+            </Pressable>}
           </View>
           <ChatInput
             onSend={handleSend}
