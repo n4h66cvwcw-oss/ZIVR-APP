@@ -4,6 +4,7 @@ import http from "node:http";
 import test from "node:test";
 import { Pool } from "pg";
 import { io, type Socket } from "socket.io-client";
+import { evidenceSha256 } from "../lib/report-snapshot.ts";
 
 process.env["SESSION_SECRET"] ??= "safety-test-secret";
 delete process.env["SMTP_HOST"];
@@ -553,6 +554,7 @@ test("report, block, and admin moderation", async (t) => {
     const filedBody = await filed.json() as { report: { id: string } };
 
     assert.equal((await api("GET", "/api/admin/reports", reporter.id)).status, 403);
+    assert.equal((await api("GET", `/api/admin/reports/${body.report.id}`, reporter.id)).status, 403);
     const list = await api("GET", "/api/admin/reports", admin.id);
     assert.equal(list.status, 200);
     const reports = ((await list.json()) as { reports: Array<Record<string, unknown>> }).reports;
@@ -563,14 +565,33 @@ test("report, block, and admin moderation", async (t) => {
       reportedUserId: reported.id,
       createdAt: body.report.createdAt,
       status: "open",
+      evidenceSha256: evidenceSha256(secret, null),
     });
     assert.equal(JSON.stringify(csamRow).includes(secret), false);
+    assert.equal("body" in (csamRow ?? {}), false);
+    assert.equal("mediaRef" in (csamRow ?? {}), false);
     const detail = await api("GET", `/api/admin/reports/${body.report.id}`, admin.id);
     const detailBody = await detail.json() as { report: Record<string, unknown> };
     assert.deepEqual(detailBody.report, csamRow);
+    const viewed = await queryOne<{ admin_user_id: string; report_id: string; viewed_at: string }>(
+      `SELECT admin_user_id, report_id, viewed_at::text
+         FROM report_access_log
+        WHERE report_id = $1 AND admin_user_id = $2
+        ORDER BY viewed_at DESC LIMIT 1`,
+      [body.report.id, admin.id],
+    );
+    assert.equal(viewed?.admin_user_id, admin.id);
+    assert.equal(viewed?.report_id, body.report.id);
+    assert.ok(viewed?.viewed_at);
+    const logColumns = (await query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'report_access_log'`,
+    )).map((column) => column.column_name).sort();
+    assert.deepEqual(logColumns, ["admin_user_id", "id", "report_id", "viewed_at"]);
     const spamDetail = await api("GET", `/api/admin/reports/${filedBody.report.id}`, admin.id);
-    const spamJson = await spamDetail.json() as { report: { message?: { text?: string } } };
-    assert.equal(spamJson.report.message?.text, "ordinary spam text");
+    const spamJson = await spamDetail.json() as { report: { body?: string; mediaRef?: string | null } };
+    assert.equal(spamJson.report.body, "ordinary spam text");
+    assert.equal(spamJson.report.mediaRef, null);
 
     const joined = io(baseUrl, {
       path: "/api/socket.io",
@@ -831,7 +852,7 @@ test("report, block, and admin moderation", async (t) => {
       [reportIds[0]],
     ))?.media_ref, directMessage.media_ref);
 
-    const snapshotKeys = new Set(["body", "media_ref", "mediaRef", "snapshot_at", "snapshotAt", "message_created_at", "messageCreatedAt", "snapshot", "snapshots"]);
+    const hiddenSnapshotKeys = new Set(["snapshot_at", "snapshotAt", "message_created_at", "messageCreatedAt", "sender_id", "snapshot", "snapshots"]);
     function keysOf(value: unknown, found: Set<string>) {
       if (Array.isArray(value)) {
         for (const item of value) keysOf(item, found);
@@ -844,17 +865,18 @@ test("report, block, and admin moderation", async (t) => {
         }
       }
     }
-    const list = await api("GET", "/api/admin/reports", admin.id);
-    const listJson = await list.json() as unknown;
-    const listKeys = new Set<string>();
-    keysOf(listJson, listKeys);
-    for (const key of snapshotKeys) assert.equal(listKeys.has(key), false);
+    await query(
+      `UPDATE vm_messages SET text = 'live-mutated', media = '{"kind":"replaced"}'::jsonb WHERE id = $1`,
+      [directMessage.id],
+    );
     const detail = await api("GET", `/api/admin/reports/${reportIds[0]}`, admin.id);
-    const detailJson = await detail.json() as { report: { message?: { text?: string } } };
+    const detailJson = await detail.json() as { report: { body?: string; mediaRef?: string | null } };
     const detailKeys = new Set<string>();
     keysOf(detailJson, detailKeys);
-    for (const key of snapshotKeys) assert.equal(detailKeys.has(key), false);
-    assert.equal(detailJson.report.message?.text, directBody);
+    for (const key of hiddenSnapshotKeys) assert.equal(detailKeys.has(key), false);
+    assert.equal(detailJson.report.body, directBody);
+    assert.equal(detailJson.report.mediaRef, directMessage.media_ref);
+    assert.equal(JSON.stringify(detailJson).includes("live-mutated"), false);
 
     await query(`DELETE FROM vm_messages WHERE id = ANY($1::uuid[])`, [[directMessage.id, groupMessage.id, agentMessage.id]]);
     await query(`DELETE FROM vm_users WHERE id = ANY($1::uuid[])`, [[directSender.id, groupSender.id, agent.id, reporter.id]]);
@@ -869,15 +891,31 @@ test("report, block, and admin moderation", async (t) => {
       assert.equal(kept?.message_id, item.message);
     }
     const after = await api("GET", "/api/admin/reports", admin.id);
-    const afterText = JSON.stringify(await after.json());
-    assert.equal(afterText.includes(directBody), false);
-    assert.equal(afterText.includes(groupBody), false);
-    assert.equal(afterText.includes(agentBody), false);
-    const afterDetail = JSON.stringify(await (await api("GET", `/api/admin/reports/${reportIds[0]}`, admin.id)).json());
-    assert.equal(afterDetail.includes(directBody), false);
+    const afterReports = ((await after.json()) as { reports: Array<{ id: string; body?: string | null }> }).reports;
+    for (const [index, item] of cases.entries()) {
+      assert.equal(afterReports.find((row) => row.id === reportIds[index])?.body, item.body);
+    }
+    const afterDetail = await (await api("GET", `/api/admin/reports/${reportIds[0]}`, admin.id)).json() as {
+      report: { body?: string; mediaRef?: string | null };
+    };
+    assert.equal(afterDetail.report.body, directBody);
+    assert.equal(afterDetail.report.mediaRef, directMessage.media_ref);
+    const logCount = await queryOne<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM report_access_log WHERE report_id = $1 AND admin_user_id = $2`,
+      [reportIds[0], admin.id],
+    );
+    assert.ok((logCount?.n ?? 0) >= 1);
     await assert.rejects(
       () => query(`DELETE FROM content_reports WHERE id = $1`, [reportIds[0]]),
       (err: unknown) => (err as { code?: string }).code === "23503",
+    );
+    await assert.rejects(
+      () => query(`DELETE FROM report_access_log WHERE report_id = $1`, [reportIds[0]]),
+      (err: unknown) => String((err as { message?: string }).message ?? "").includes("append-only"),
+    );
+    await assert.rejects(
+      () => query(`UPDATE report_access_log SET viewed_at = 0 WHERE report_id = $1`, [reportIds[0]]),
+      (err: unknown) => String((err as { message?: string }).message ?? "").includes("append-only"),
     );
   });
 });

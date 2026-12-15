@@ -115,6 +115,13 @@ export async function retainCsamReport(input: CsamRetainInput): Promise<CsamReta
       ],
     );
 
+    if (message) {
+      await client.query(
+        `UPDATE vm_content_flags SET flagged_text = '' WHERE message_id = $1`,
+        [message.id],
+      );
+    }
+
     const hiddenMessages: HiddenMessage[] = [];
     if (message) {
       await client.query(

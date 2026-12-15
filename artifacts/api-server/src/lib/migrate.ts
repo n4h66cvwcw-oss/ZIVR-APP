@@ -468,12 +468,42 @@ export async function migrate(): Promise<void> {
       chat_id UUID,
       message_id UUID,
       message_created_at BIGINT,
-      snapshot_at BIGINT NOT NULL
+      snapshot_at BIGINT NOT NULL,
+      evidence_sha256 TEXT
     )
   `);
+  await query(`ALTER TABLE content_report_snapshots ADD COLUMN IF NOT EXISTS evidence_sha256 TEXT`);
   await query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_content_report_snapshots_report
       ON content_report_snapshots (report_id)
+  `);
+
+  // Who opened an admin report view. No message content. admin_user_id and
+  // report_id are plain uuids with no foreign key. UPDATE and DELETE are
+  // rejected so the log cannot be rewritten or erased.
+  await query(`
+    CREATE TABLE IF NOT EXISTS report_access_log (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      admin_user_id UUID NOT NULL,
+      report_id UUID NOT NULL,
+      viewed_at BIGINT NOT NULL
+    )
+  `);
+  await query(`
+    CREATE OR REPLACE FUNCTION reject_report_access_log_mutation()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      RAISE EXCEPTION 'report_access_log is append-only';
+    END;
+    $$
+  `);
+  await query(`DROP TRIGGER IF EXISTS report_access_log_no_mutation ON report_access_log`);
+  await query(`
+    CREATE TRIGGER report_access_log_no_mutation
+    BEFORE UPDATE OR DELETE ON report_access_log
+    FOR EACH ROW EXECUTE FUNCTION reject_report_access_log_mutation()
   `);
 
   // csam_evidence keeps a copy of reported child-sexual-abuse material.

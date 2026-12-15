@@ -112,6 +112,14 @@ export async function checkContentForChild(
 
     if (childMembers.length === 0) return;
 
+    // A CSAM report retains the bytes in the database only. Do not send that
+    // text to Anthropic, even if this check was already in flight.
+    const csamReport = await queryOne<{ id: string }>(
+      `SELECT id FROM content_reports WHERE message_id = $1 AND reason = 'csam' LIMIT 1`,
+      [messageId],
+    );
+    if (csamReport) return;
+
     const prompt = `You are a child-safety content moderation system. Analyze the following message for content inappropriate for minors (under 18). Look for: sexual content, violence, drug/alcohol references, bullying, grooming, hate speech, or other harmful content.
 
 Message: "${text}"

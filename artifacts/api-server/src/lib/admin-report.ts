@@ -8,8 +8,9 @@ export type AdminReportRow = {
   details: string | null;
   message_id: string | null;
   chat_id: string | null;
-  message_text: string | null;
-  message_type: string | null;
+  snapshot_body: string | null;
+  media_ref: string | null;
+  evidence_sha256: string | null;
 };
 
 export type AdminReportResponse = {
@@ -22,14 +23,19 @@ export type AdminReportResponse = {
   details?: string | null;
   messageId?: string | null;
   chatId?: string | null;
-  message?: { text: string; type: string } | null;
+  /** Report-time snapshot text. Non-CSAM admin views only. */
+  body?: string | null;
+  /** Report-time snapshot media reference. Non-CSAM admin views only. */
+  mediaRef?: string | null;
+  /** SHA-256 of the retained bytes. CSAM admin views only. Not the bytes. */
+  evidenceSha256?: string | null;
 };
 
 /**
- * CSAM reports leave the API as metadata only. Message body, media, reporter
- * details, and ids of the preserved content are omitted even if a query
- * accidentally selected them. Retained bytes live in `csam_evidence`, which
- * no API route reads.
+ * Non-CSAM admin views show the report-time snapshot body and media reference
+ * for that one message. CSAM views are metadata plus `evidenceSha256`. Body,
+ * media, reporter details, and message ids are omitted for CSAM even if a
+ * query selected them. Live `vm_messages` text is never used here.
  */
 export function presentAdminReport(row: AdminReportRow): AdminReportResponse {
   const createdAt = Number(row.created_at);
@@ -40,6 +46,7 @@ export function presentAdminReport(row: AdminReportRow): AdminReportResponse {
       reportedUserId: row.reported_user_id,
       createdAt,
       status: row.status,
+      evidenceSha256: row.evidence_sha256,
     };
   }
   return {
@@ -52,8 +59,7 @@ export function presentAdminReport(row: AdminReportRow): AdminReportResponse {
     details: row.details,
     messageId: row.message_id,
     chatId: row.chat_id,
-    message: row.message_text == null && row.message_type == null
-      ? null
-      : { text: row.message_text ?? "", type: row.message_type ?? "text" },
+    body: row.snapshot_body,
+    mediaRef: row.media_ref,
   };
 }

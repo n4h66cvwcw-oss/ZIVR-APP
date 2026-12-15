@@ -5,9 +5,9 @@ import { presentAdminReport, type AdminReportRow } from "../lib/admin-report";
 import { disconnectUser, emitMessageRemoved } from "../lib/message-events";
 
 /**
- * CSAM reports are metadata only. Do not select csam_evidence,
- * content_report_snapshots, or a csam message body/media. Those tables are
- * database-level only and must not appear in this JSON.
+ * Admin report views read the report-time snapshot, never live vm_messages.
+ * CSAM body and media_ref are forced to NULL in SQL so they are not returned.
+ * Do not select csam_evidence.
  */
 const ADMIN_REPORT_FROM = `
   SELECT r.id,
@@ -19,18 +19,21 @@ const ADMIN_REPORT_FROM = `
          CASE WHEN r.reason = 'csam' THEN NULL ELSE r.details END AS details,
          CASE WHEN r.reason = 'csam' THEN NULL ELSE r.message_id END AS message_id,
          CASE WHEN r.reason = 'csam' THEN NULL ELSE r.chat_id END AS chat_id,
-         m.text AS message_text,
-         m.type AS message_type
+         CASE WHEN r.reason = 'csam' THEN NULL ELSE s.body END AS snapshot_body,
+         CASE WHEN r.reason = 'csam' THEN NULL ELSE s.media_ref END AS media_ref,
+         CASE WHEN r.reason = 'csam' THEN s.evidence_sha256 ELSE NULL END AS evidence_sha256
     FROM content_reports r
-    LEFT JOIN vm_messages m
-      ON m.id = r.message_id
-     AND r.reason <> 'csam'
-     AND NOT EXISTS (
-       SELECT 1 FROM content_reports other
-        WHERE other.message_id = r.message_id
-          AND other.reason = 'csam'
-     )
+    LEFT JOIN content_report_snapshots s ON s.report_id = r.id
 `;
+
+async function logReportViews(adminId: string, reportIds: string[]): Promise<void> {
+  if (reportIds.length === 0) return;
+  await query(
+    `INSERT INTO report_access_log (admin_user_id, report_id, viewed_at)
+     SELECT $1, report_id, $2 FROM unnest($3::uuid[]) AS report_id`,
+    [adminId, Date.now(), reportIds],
+  );
+}
 
 const router = Router();
 
@@ -106,6 +109,7 @@ router.get("/reports", async (req, res) => {
     const rows = await query<AdminReportRow>(
       `${ADMIN_REPORT_FROM} ORDER BY r.created_at DESC LIMIT 200`,
     );
+    await logReportViews(adminId, rows.map((row) => row.id));
     res.json({ reports: rows.map((row) => presentAdminReport(row)) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });
@@ -126,6 +130,7 @@ router.get("/reports/:id", async (req, res) => {
       res.status(404).json({ error: "Report not found" });
       return;
     }
+    await logReportViews(adminId, [row.id]);
     res.json({ report: presentAdminReport(row) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "error" });

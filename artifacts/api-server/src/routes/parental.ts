@@ -594,7 +594,13 @@ router.get("/children/:childId/flags", async (req, res) => {
       senderName: string | null; chatId: string | null;
     }>(
       `SELECT cf.id,
-              cf.flagged_text  AS "flaggedText",
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM content_reports cr
+                   WHERE cr.reason = 'csam' AND cr.message_id = cf.message_id
+                ) THEN NULL
+                ELSE cf.flagged_text
+              END AS "flaggedText",
               cf.severity,
               cf.ai_reason     AS "aiReason",
               cf.is_reviewed   AS "isReviewed",
