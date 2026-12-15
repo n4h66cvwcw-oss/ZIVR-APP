@@ -774,14 +774,16 @@ export default function ContactsScreen() {
                   }
                 }}
                 onGroupPress={() => setGroupModalContact(item)}
-                onVoiceCall={CALLS_ENABLED ? () => {
+                onVoiceCall={() => {
+                  if (!CALLS_ENABLED) return;
                   startCall(item.id, item.name, "voice");
                   router.push({ pathname: "/call/[id]", params: { id: item.id, name: item.name, type: "voice" } });
-                } : undefined}
-                onVideoCall={CALLS_ENABLED ? () => {
+                }}
+                onVideoCall={() => {
+                  if (!CALLS_ENABLED) return;
                   startCall(item.id, item.name, "video");
                   router.push({ pathname: "/call/[id]", params: { id: item.id, name: item.name, type: "video" } });
-                } : undefined}
+                }}
               />
             </>
           );
