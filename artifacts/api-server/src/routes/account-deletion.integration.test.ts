@@ -216,6 +216,25 @@ test("delete scrubs messages and media, drops agents, credentials, and calendar 
   });
   assert.equal(filed.status, 201);
   const filedBody = await filed.json() as { report: { id: string } };
+  const viewedAt = Date.now();
+  await query(
+    `INSERT INTO report_access_log (admin_user_id, report_id, viewed_at) VALUES ($1, $2, $3)`,
+    [userId, filedBody.report.id, viewedAt],
+  );
+  const snapshotBefore = await queryOne<{
+    body: string;
+    media_ref: string | null;
+    sender_id: string;
+    chat_id: string;
+    message_id: string;
+    evidence_sha256: string;
+  }>(
+    `SELECT body, media_ref, sender_id, chat_id, message_id, evidence_sha256
+       FROM content_report_snapshots WHERE report_id = $1`,
+    [filedBody.report.id],
+  );
+  assert.equal(snapshotBefore?.body, "group secret");
+  assert.equal(snapshotBefore?.sender_id, userId);
 
   const before = await queryOne<{ created_at: string | number; account_type: string; display_name: string }>(
     `SELECT created_at, account_type, display_name FROM vm_users WHERE id = $1`,
@@ -307,18 +326,25 @@ test("delete scrubs messages and media, drops agents, credentials, and calendar 
 
   const snapshot = await queryOne<{
     body: string;
+    media_ref: string | null;
     sender_id: string;
     chat_id: string;
     message_id: string;
+    evidence_sha256: string;
   }>(
-    `SELECT body, sender_id, chat_id, message_id
+    `SELECT body, media_ref, sender_id, chat_id, message_id, evidence_sha256
        FROM content_report_snapshots WHERE report_id = $1`,
     [filedBody.report.id],
   );
-  assert.equal(snapshot?.body, "group secret");
-  assert.equal(snapshot?.sender_id, userId);
-  assert.equal(snapshot?.chat_id, group.id);
-  assert.equal(snapshot?.message_id, groupMessage.id);
+  assert.deepEqual(snapshot, snapshotBefore);
+  const accessLog = await queryOne<{ admin_user_id: string; report_id: string; viewed_at: string | number }>(
+    `SELECT admin_user_id, report_id, viewed_at FROM report_access_log WHERE report_id = $1`,
+    [filedBody.report.id],
+  );
+  assert.equal(accessLog?.admin_user_id, userId);
+  assert.equal(accessLog?.report_id, filedBody.report.id);
+  assert.equal(Number(accessLog?.viewed_at), viewedAt);
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM report_access_log WHERE report_id = $1`, [filedBody.report.id]), 1);
   const report = await queryOne<{ id: string; reporter_id: string | null; reported_user_id: string | null }>(
     `SELECT id, reporter_id, reported_user_id FROM content_reports WHERE id = $1`,
     [filedBody.report.id],

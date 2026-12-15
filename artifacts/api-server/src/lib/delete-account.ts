@@ -37,10 +37,12 @@ const GROUP_MESSAGE_TOMBSTONE = "";
  * `csam_evidence` snapshot columns (`message_id`, `chat_id`, `sender_id`,
  * `body`, `media_ref`) have no user foreign key and are left as stored.
  * `content_report_snapshots.report_id` is ON DELETE RESTRICT, so this
- * delete must never remove a `content_reports` row. Only the user ids on
- * that row are nulled. The snapshot row is not updated and its restrict
- * foreign key is not rewritten. `user_blocks` is intentionally absent and
- * cascades away with the account.
+ * delete must never remove a `content_reports` row. Only the user foreign
+ * keys on `content_reports` and `csam_evidence` are nulled. Snapshot rows
+ * are not updated: `sender_id` there is a plain uuid, not a live user link.
+ * `report_access_log` is append-only. An UPDATE or DELETE is rejected by
+ * its trigger, so this delete never touches those rows. `user_blocks` is
+ * intentionally absent and cascades away with the account.
  * This delete pairs with PR #27: that branch is moving `content_reports`
  * user foreign keys to nullable ON DELETE SET NULL, which matches the
  * retarget here.
@@ -58,8 +60,10 @@ const PRESERVED_TABLES = [
  * Left completely alone. `content_report_snapshots.report_id` is ON DELETE
  * RESTRICT, so rewriting that foreign key or deleting `content_reports`
  * would either drop the snapshot or make the user delete fail.
+ * `report_access_log` rejects UPDATE and DELETE, so nulling `admin_user_id`
+ * would abort the account delete.
  */
-const UNTOUCHED_TABLES = new Set(["content_report_snapshots"]);
+const UNTOUCHED_TABLES = new Set(["content_report_snapshots", "report_access_log"]);
 
 export type ChildSummary = {
   id: string;
