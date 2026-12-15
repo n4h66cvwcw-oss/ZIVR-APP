@@ -216,25 +216,6 @@ test("delete scrubs messages and media, drops agents, credentials, and calendar 
   });
   assert.equal(filed.status, 201);
   const filedBody = await filed.json() as { report: { id: string } };
-  // #27 owns this table. Create it here only when that head has not landed yet.
-  await query(`
-    CREATE TABLE IF NOT EXISTS content_report_snapshots (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      report_id UUID,
-      body TEXT,
-      media_ref TEXT,
-      sender_id UUID,
-      chat_id UUID,
-      message_created_at BIGINT,
-      snapshot_at BIGINT NOT NULL
-    )
-  `);
-  await query(
-    `INSERT INTO content_report_snapshots
-       (report_id, body, media_ref, sender_id, chat_id, message_created_at, snapshot_at)
-     VALUES ($1, 'group secret', 'data:image/png;base64,CCCC', $2, $3, $4, $4)`,
-    [filedBody.report.id, userId, group.id, Date.now()],
-  );
 
   const before = await queryOne<{ created_at: string | number; account_type: string; display_name: string }>(
     `SELECT created_at, account_type, display_name FROM vm_users WHERE id = $1`,
@@ -324,14 +305,37 @@ test("delete scrubs messages and media, drops agents, credentials, and calendar 
     "user_id",
   ]);
 
-  const snapshot = await queryOne<{ body: string; sender_id: string; media_ref: string }>(
-    `SELECT body, sender_id, media_ref FROM content_report_snapshots WHERE report_id = $1`,
+  const snapshot = await queryOne<{
+    body: string;
+    sender_id: string;
+    chat_id: string;
+    message_id: string;
+  }>(
+    `SELECT body, sender_id, chat_id, message_id
+       FROM content_report_snapshots WHERE report_id = $1`,
     [filedBody.report.id],
   );
   assert.equal(snapshot?.body, "group secret");
   assert.equal(snapshot?.sender_id, userId);
-  assert.equal(snapshot?.media_ref, "data:image/png;base64,CCCC");
-  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM content_reports WHERE id = $1`, [filedBody.report.id]), 1);
+  assert.equal(snapshot?.chat_id, group.id);
+  assert.equal(snapshot?.message_id, groupMessage.id);
+  const report = await queryOne<{ id: string; reporter_id: string | null; reported_user_id: string | null }>(
+    `SELECT id, reporter_id, reported_user_id FROM content_reports WHERE id = $1`,
+    [filedBody.report.id],
+  );
+  assert.equal(report?.id, filedBody.report.id);
+  assert.equal(report?.reporter_id, otherId);
+  assert.equal(report?.reported_user_id, null);
+  const restrict = await queryOne<{ confdeltype: string }>(
+    `SELECT con.confdeltype
+       FROM pg_constraint con
+       JOIN pg_class rel ON rel.oid = con.conrelid
+       JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+      WHERE con.contype = 'f'
+        AND nsp.nspname = current_schema()
+        AND rel.relname = 'content_report_snapshots'`,
+  );
+  assert.equal(restrict?.confdeltype, "r");
   assert.equal(await count(
     `SELECT COUNT(*)::int AS n FROM vm_messages WHERE chat_id = $1 AND text = 'group secret'`,
     [group.id],

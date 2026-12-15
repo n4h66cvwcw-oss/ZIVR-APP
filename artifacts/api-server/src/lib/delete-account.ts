@@ -36,9 +36,11 @@ const GROUP_MESSAGE_TOMBSTONE = "";
  * retargeted to ON DELETE SET NULL. The row is never deleted.
  * `csam_evidence` snapshot columns (`message_id`, `chat_id`, `sender_id`,
  * `body`, `media_ref`) have no user foreign key and are left as stored.
- * `content_report_snapshots` (added on PR #27) is the same: never deleted
- * and never scrubbed. `user_blocks` is intentionally absent and cascades
- * away with the account.
+ * `content_report_snapshots.report_id` is ON DELETE RESTRICT, so this
+ * delete must never remove a `content_reports` row. Only the user ids on
+ * that row are nulled. The snapshot row is not updated and its restrict
+ * foreign key is not rewritten. `user_blocks` is intentionally absent and
+ * cascades away with the account.
  * This delete pairs with PR #27: that branch is moving `content_reports`
  * user foreign keys to nullable ON DELETE SET NULL, which matches the
  * retarget here.
@@ -48,10 +50,16 @@ const PRESERVED_TABLES = [
   "csam_reports",
   "ncmec_reports",
   "csam_evidence",
-  "content_report_snapshots",
   "evidence_holds",
   "legal_holds",
 ] as const;
+
+/**
+ * Left completely alone. `content_report_snapshots.report_id` is ON DELETE
+ * RESTRICT, so rewriting that foreign key or deleting `content_reports`
+ * would either drop the snapshot or make the user delete fail.
+ */
+const UNTOUCHED_TABLES = new Set(["content_report_snapshots"]);
 
 export type ChildSummary = {
   id: string;
@@ -216,6 +224,7 @@ async function listForeignKeys(client: PoolClient, table: string): Promise<Forei
  * Returns the column names that reference `vm_users`.
  */
 async function loosenPreservedTable(client: PoolClient, table: string): Promise<string[]> {
+  if (UNTOUCHED_TABLES.has(table)) return [];
   if (!(await tableExists(client, table))) return [];
   const schemaResult = await client.query<{ schema: string | null }>(`SELECT current_schema() AS schema`);
   const schema = schemaResult.rows[0]?.schema;
@@ -223,10 +232,13 @@ async function loosenPreservedTable(client: PoolClient, table: string): Promise<
   const qualified = `${quoteIdent(schema)}.${quoteIdent(table)}`;
   const userColumns: string[] = [];
   for (const fk of await listForeignKeys(client, table)) {
+    // Only user ids are cleared. A restrict FK to content_reports, or a
+    // message/chat link, is left as the moderation schema defined it.
+    if (fk.referencedTable !== "vm_users") continue;
     for (const column of fk.columns) {
       await client.query(`ALTER TABLE ${qualified} ALTER COLUMN ${quoteIdent(column)} DROP NOT NULL`);
     }
-    if (fk.referencedTable === "vm_users") userColumns.push(...fk.columns);
+    userColumns.push(...fk.columns);
     await client.query(`ALTER TABLE ${qualified} DROP CONSTRAINT ${quoteIdent(fk.conname)}`);
     const cols = fk.columns.map(quoteIdent).join(", ");
     const refCols = fk.referencedColumns.map(quoteIdent).join(", ");
