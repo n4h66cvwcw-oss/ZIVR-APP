@@ -5,8 +5,9 @@ import { presentAdminReport, type AdminReportRow } from "../lib/admin-report";
 import { disconnectUser, emitMessageRemoved } from "../lib/message-events";
 
 /**
- * CSAM reports are metadata only. Do not select csam_evidence or a csam
- * message body/media. Retained evidence is database-level only.
+ * CSAM reports are metadata only. Do not select csam_evidence,
+ * content_report_snapshots, or a csam message body/media. Those tables are
+ * database-level only and must not appear in this JSON.
  */
 const ADMIN_REPORT_FROM = `
   SELECT r.id,

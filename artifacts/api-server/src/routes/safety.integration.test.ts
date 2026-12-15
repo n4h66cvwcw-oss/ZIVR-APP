@@ -504,6 +504,10 @@ test("report, block, and admin moderation", async (t) => {
     assert.equal(evidence?.chat_id, chat.id);
     assert.equal(evidence?.sender_id, reported.id);
     assert.equal(evidence?.sender_user_id, reported.id);
+    assert.equal((await queryOne<{ body: string }>(
+      `SELECT body FROM content_report_snapshots WHERE report_id = $1`,
+      [body.report.id],
+    ))?.body, secret);
 
     await new Promise((resolve) => setImmediate(resolve));
     const sent = notices.at(-1);
@@ -727,5 +731,153 @@ test("report, block, and admin moderation", async (t) => {
     assert.equal(await queryOne(
       `SELECT id FROM vm_messages WHERE text = 'agent should not send'`,
     ), null);
+  });
+
+  await t.test("every report snapshots message text that survives deletion", async () => {
+    const reporter = await createUser("snap-reporter");
+    const directSender = await createUser("snap-direct");
+    const groupSender = await createUser("snap-group");
+    const owner = await createUser("snap-owner");
+    const agentName = `${runId}-snap-agent-${crypto.randomUUID().slice(0, 4)}`;
+    const agent = await queryOne<{ id: string }>(
+      `INSERT INTO vm_users (display_name, username, account_type, owner_user_id, profile_mode, agent_status)
+       VALUES ($1, $1, 'agent', $2, 'agent', 'active') RETURNING id`,
+      [agentName, owner.id],
+    );
+    assert.ok(agent);
+    userIds.push(agent.id);
+
+    const directBody = "direct snapshot  \nkeep";
+    const groupBody = "group snapshot verbatim";
+    const agentBody = "subprofile snapshot verbatim";
+    const media = { kind: "image", mimeType: "image/png", dataUrl: "data:image/png;base64,aaaa" };
+
+    async function chatWith(type: "direct" | "group", creator: string, members: string[]) {
+      const chat = await queryOne<{ id: string }>(
+        `INSERT INTO vm_chats (type, created_by) VALUES ($1, $2) RETURNING id`,
+        [type, creator],
+      );
+      assert.ok(chat);
+      for (const member of members) {
+        await query(
+          `INSERT INTO vm_chat_members (chat_id, user_id) VALUES ($1, $2)`,
+          [chat.id, member],
+        );
+      }
+      return chat.id;
+    }
+
+    const directId = await chatWith("direct", reporter.id, [reporter.id, directSender.id]);
+    const groupId = await chatWith("group", reporter.id, [reporter.id, groupSender.id, directSender.id]);
+    const agentChatId = await chatWith("direct", owner.id, [owner.id, agent.id]);
+
+    const directMessage = await queryOne<{ id: string; created_at: string; media_ref: string }>(
+      `INSERT INTO vm_messages (chat_id, sender_id, text, type, media, created_at)
+       VALUES ($1, $2, $3, 'image', $4::jsonb, $5)
+       RETURNING id, created_at::text, media::text AS media_ref`,
+      [directId, directSender.id, directBody, JSON.stringify(media), Date.now()],
+    );
+    const groupMessage = await queryOne<{ id: string; created_at: string }>(
+      `INSERT INTO vm_messages (chat_id, sender_id, text, created_at)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, created_at::text`,
+      [groupId, groupSender.id, groupBody, Date.now()],
+    );
+    const agentMessage = await queryOne<{ id: string; created_at: string }>(
+      `INSERT INTO vm_messages (chat_id, sender_id, text, created_at)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, created_at::text`,
+      [agentChatId, agent.id, agentBody, Date.now()],
+    );
+    assert.ok(directMessage && groupMessage && agentMessage);
+
+    const cases = [
+      { reason: "harassment", reported: directSender.id, message: directMessage.id, chat: directId, body: directBody, sender: directSender.id },
+      { reason: "spam", reported: groupSender.id, message: groupMessage.id, chat: groupId, body: groupBody, sender: groupSender.id },
+      { reason: "other", reported: agent.id, message: agentMessage.id, chat: agentChatId, body: agentBody, sender: agent.id },
+    ];
+    const reportIds: string[] = [];
+    for (const item of cases) {
+      const created = await api("POST", "/api/reports", reporter.id, {
+        reportedUserId: item.reported,
+        messageId: item.message,
+        chatId: item.chat,
+        reason: item.reason,
+        details: "reporter note",
+      });
+      assert.equal(created.status, 201);
+      const createdBody = await created.json() as { report: { id: string } };
+      reportIds.push(createdBody.report.id);
+      const snap = await queryOne<{
+        body: string;
+        media_ref: string | null;
+        sender_id: string;
+        chat_id: string;
+        message_id: string;
+        message_created_at: string;
+      }>(
+        `SELECT body, media_ref, sender_id, chat_id, message_id, message_created_at::text
+           FROM content_report_snapshots WHERE report_id = $1`,
+        [createdBody.report.id],
+      );
+      assert.equal(snap?.body, item.body);
+      assert.equal(snap?.sender_id, item.sender);
+      assert.equal(snap?.chat_id, item.chat);
+      assert.equal(snap?.message_id, item.message);
+      assert.ok(snap?.message_created_at);
+    }
+    assert.equal((await queryOne<{ media_ref: string }>(
+      `SELECT media_ref FROM content_report_snapshots WHERE report_id = $1`,
+      [reportIds[0]],
+    ))?.media_ref, directMessage.media_ref);
+
+    const snapshotKeys = new Set(["body", "media_ref", "mediaRef", "snapshot_at", "snapshotAt", "message_created_at", "messageCreatedAt", "snapshot", "snapshots"]);
+    function keysOf(value: unknown, found: Set<string>) {
+      if (Array.isArray(value)) {
+        for (const item of value) keysOf(item, found);
+        return;
+      }
+      if (value && typeof value === "object") {
+        for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+          found.add(key);
+          keysOf(child, found);
+        }
+      }
+    }
+    const list = await api("GET", "/api/admin/reports", admin.id);
+    const listJson = await list.json() as unknown;
+    const listKeys = new Set<string>();
+    keysOf(listJson, listKeys);
+    for (const key of snapshotKeys) assert.equal(listKeys.has(key), false);
+    const detail = await api("GET", `/api/admin/reports/${reportIds[0]}`, admin.id);
+    const detailJson = await detail.json() as { report: { message?: { text?: string } } };
+    const detailKeys = new Set<string>();
+    keysOf(detailJson, detailKeys);
+    for (const key of snapshotKeys) assert.equal(detailKeys.has(key), false);
+    assert.equal(detailJson.report.message?.text, directBody);
+
+    await query(`DELETE FROM vm_messages WHERE id = ANY($1::uuid[])`, [[directMessage.id, groupMessage.id, agentMessage.id]]);
+    await query(`DELETE FROM vm_users WHERE id = ANY($1::uuid[])`, [[directSender.id, groupSender.id, agent.id, reporter.id]]);
+    for (const [index, item] of cases.entries()) {
+      const kept = await queryOne<{ body: string; sender_id: string; chat_id: string; message_id: string }>(
+        `SELECT body, sender_id, chat_id, message_id FROM content_report_snapshots WHERE report_id = $1`,
+        [reportIds[index]],
+      );
+      assert.equal(kept?.body, item.body);
+      assert.equal(kept?.sender_id, item.sender);
+      assert.equal(kept?.chat_id, item.chat);
+      assert.equal(kept?.message_id, item.message);
+    }
+    const after = await api("GET", "/api/admin/reports", admin.id);
+    const afterText = JSON.stringify(await after.json());
+    assert.equal(afterText.includes(directBody), false);
+    assert.equal(afterText.includes(groupBody), false);
+    assert.equal(afterText.includes(agentBody), false);
+    const afterDetail = JSON.stringify(await (await api("GET", `/api/admin/reports/${reportIds[0]}`, admin.id)).json());
+    assert.equal(afterDetail.includes(directBody), false);
+    await assert.rejects(
+      () => query(`DELETE FROM content_reports WHERE id = $1`, [reportIds[0]]),
+      (err: unknown) => (err as { code?: string }).code === "23503",
+    );
   });
 });

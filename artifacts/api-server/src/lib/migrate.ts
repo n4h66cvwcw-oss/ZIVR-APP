@@ -452,6 +452,30 @@ export async function migrate(): Promise<void> {
       CHECK (reason IN ('spam', 'harassment', 'inappropriate', 'csam', 'other'))
   `);
 
+  // content_report_snapshots keeps the reported message text for every reason.
+  // Access is database-level only. No API route reads this table, and admin
+  // JSON must not include these columns. sender_id, chat_id, and message_id
+  // are plain values with no foreign key, so deleting a user, chat, or message
+  // cannot null or erase them. report_id references content_reports ON DELETE
+  // RESTRICT, so deleting the report row cannot drop the snapshot.
+  await query(`
+    CREATE TABLE IF NOT EXISTS content_report_snapshots (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      report_id UUID NOT NULL REFERENCES content_reports(id) ON DELETE RESTRICT,
+      body TEXT,
+      media_ref TEXT,
+      sender_id UUID,
+      chat_id UUID,
+      message_id UUID,
+      message_created_at BIGINT,
+      snapshot_at BIGINT NOT NULL
+    )
+  `);
+  await query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_content_report_snapshots_report
+      ON content_report_snapshots (report_id)
+  `);
+
   // csam_evidence keeps a copy of reported child-sexual-abuse material.
   // message_id, chat_id, and sender_id are snapshots with no foreign key, so
   // they survive deletion. The *_ref columns are live links with ON DELETE

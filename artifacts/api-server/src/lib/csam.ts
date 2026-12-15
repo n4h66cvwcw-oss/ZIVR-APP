@@ -1,4 +1,5 @@
 import pool from "./db";
+import { insertReportSnapshot } from "./report-snapshot";
 
 /**
  * CSAM evidence retention.
@@ -132,16 +133,27 @@ export async function retainCsamReport(input: CsamRetainInput): Promise<CsamReta
        RETURNING id, status, created_at`,
       [input.reporterId, input.reportedUserId, resolvedMessageId, resolvedChatId, input.details, now],
     );
-    await client.query("COMMIT");
-    const row = report.rows[0];
-    if (!row) {
+    const saved = report.rows[0];
+    if (!saved) {
+      await client.query("ROLLBACK");
       return { ok: false, status: 500, error: "Could not save report" };
     }
+    await insertReportSnapshot(client, {
+      reportId: saved.id,
+      body: message ? message.text : null,
+      mediaRef: message?.media_ref ?? null,
+      senderId,
+      chatId: resolvedChatId,
+      messageId: resolvedMessageId,
+      messageCreatedAt: message ? Number(message.created_at) : null,
+      snapshotAt: now,
+    });
+    await client.query("COMMIT");
     return {
       ok: true,
-      reportId: row.id,
-      status: row.status,
-      createdAt: Number(row.created_at),
+      reportId: saved.id,
+      status: saved.status,
+      createdAt: Number(saved.created_at),
       resolvedMessageId,
       resolvedChatId,
       hiddenMessages,

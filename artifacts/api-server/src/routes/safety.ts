@@ -1,10 +1,11 @@
 import { Router } from "express";
-import { query, queryOne } from "../lib/db";
+import pool, { query, queryOne } from "../lib/db";
 import { getAuthUserId } from "../lib/auth";
 import { isUuid } from "../lib/moderation";
 import { sendModerationNotice } from "../lib/mailer";
 import { retainCsamReport } from "../lib/csam";
 import { disconnectUser, emitMessageRemoved } from "../lib/message-events";
+import { insertReportSnapshot } from "../lib/report-snapshot";
 
 const router = Router();
 
@@ -109,39 +110,100 @@ router.post("/reports", async (req, res) => {
       return;
     }
 
-    let resolvedMessageId: string | null = messageId;
-    let resolvedChatId: string | null = chatId;
-    if (messageId) {
-      const message = await queryOne<{ id: string; chat_id: string; sender_id: string | null }>(
-        `SELECT id, chat_id, sender_id FROM vm_messages WHERE id = $1 AND deleted_at IS NULL`,
-        [messageId],
-      );
-      if (!message) {
-        res.status(404).json({ error: "Message not found" });
-        return;
-      }
-      if (message.sender_id && message.sender_id !== body.reportedUserId) {
-        res.status(400).json({ error: "messageId does not belong to reportedUserId" });
-        return;
-      }
-      resolvedChatId = resolvedChatId ?? message.chat_id;
-    }
-
     const reporter = await queryOne<{ handle: string | null }>(
       `SELECT COALESCE(username, display_name) AS handle FROM vm_users WHERE id = $1`,
       [authUserId],
     );
 
     const createdAt = Date.now();
-    const report = await queryOne<{ id: string; status: string; created_at: string }>(
-      `INSERT INTO content_reports
-         (reporter_id, reported_user_id, message_id, chat_id, reason, details, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'open', $7)
-       RETURNING id, status, created_at`,
-      [authUserId, body.reportedUserId, resolvedMessageId, resolvedChatId, reason, details, createdAt],
-    );
-
-    const reportId = report!.id;
+    const client = await pool.connect();
+    let reportId = "";
+    let reportStatus = "open";
+    let reportCreatedAt = createdAt;
+    let resolvedMessageId: string | null = messageId;
+    let resolvedChatId: string | null = chatId;
+    let resolvedSnapshotChatId: string | null = chatId;
+    try {
+      await client.query("BEGIN");
+      let snapshotBody: string | null = null;
+      let mediaRef: string | null = null;
+      let senderId: string | null = body.reportedUserId;
+      let messageCreatedAt: number | null = null;
+      if (messageId) {
+        const hasMedia = await client.query(
+          `SELECT 1
+             FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'vm_messages'
+              AND column_name = 'media'`,
+        );
+        const mediaSelect = (hasMedia.rowCount ?? 0) > 0 ? "media::text" : "NULL::text";
+        const found = await client.query<{
+          id: string;
+          chat_id: string;
+          sender_id: string | null;
+          text: string;
+          created_at: string | number;
+          media_ref: string | null;
+        }>(
+          `SELECT id, chat_id, sender_id, text, created_at, ${mediaSelect} AS media_ref
+             FROM vm_messages
+            WHERE id = $1 AND deleted_at IS NULL
+            FOR UPDATE`,
+          [messageId],
+        );
+        const message = found.rows[0];
+        if (!message) {
+          await client.query("ROLLBACK");
+          res.status(404).json({ error: "Message not found" });
+          return;
+        }
+        if (message.sender_id && message.sender_id !== body.reportedUserId) {
+          await client.query("ROLLBACK");
+          res.status(400).json({ error: "messageId does not belong to reportedUserId" });
+          return;
+        }
+        resolvedMessageId = message.id;
+        resolvedChatId = chatId ?? message.chat_id;
+        snapshotBody = message.text;
+        mediaRef = message.media_ref;
+        senderId = message.sender_id ?? body.reportedUserId;
+        messageCreatedAt = Number(message.created_at);
+        resolvedSnapshotChatId = message.chat_id;
+      }
+      const inserted = await client.query<{ id: string; status: string; created_at: string | number }>(
+        `INSERT INTO content_reports
+           (reporter_id, reported_user_id, message_id, chat_id, reason, details, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'open', $7)
+         RETURNING id, status, created_at`,
+        [authUserId, body.reportedUserId, resolvedMessageId, resolvedChatId, reason, details, createdAt],
+      );
+      const report = inserted.rows[0];
+      if (!report) {
+        await client.query("ROLLBACK");
+        res.status(500).json({ error: "Could not save report" });
+        return;
+      }
+      await insertReportSnapshot(client, {
+        reportId: report.id,
+        body: snapshotBody,
+        mediaRef,
+        senderId,
+        chatId: resolvedSnapshotChatId,
+        messageId: resolvedMessageId,
+        messageCreatedAt,
+        snapshotAt: createdAt,
+      });
+      await client.query("COMMIT");
+      reportId = report.id;
+      reportStatus = report.status;
+      reportCreatedAt = Number(report.created_at);
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
     console.info("[moderation] new content report", {
       reportId,
       reporterId: authUserId,
@@ -161,14 +223,14 @@ router.post("/reports", async (req, res) => {
       chatId: resolvedChatId,
       reason,
       details,
-      createdAt: Number(report!.created_at),
+      createdAt: reportCreatedAt,
     });
 
     res.status(201).json({
       report: {
         id: reportId,
-        status: report!.status,
-        createdAt: Number(report!.created_at),
+        status: reportStatus,
+        createdAt: reportCreatedAt,
       },
     });
   } catch (err) {
