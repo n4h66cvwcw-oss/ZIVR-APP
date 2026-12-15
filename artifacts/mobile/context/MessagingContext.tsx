@@ -16,10 +16,19 @@ import React, {
   useState,
 } from "react";
 import {
-  encryptMessage,
-  decryptMessage,
+  LEGACY_LOCK_NOTICE_KEY,
+  LEGACY_LOCK_NOTICE_TITLE,
+  LOCKED_ON_DEVICE_PREVIEW,
+  applyLockedTexts,
+  chatsForAsyncStorage,
+  createPasscodeSalt,
+  deleteLockedTexts,
   hashPasscode,
-  generateEncryptionKey,
+  legacyLockNoticeBody,
+  messagesForAsyncStorage,
+  migrateLegacyDeviceLocks,
+  readLockedTexts,
+  writeLockedTexts,
 } from "@/utils/crypto";
 import { Alert } from "react-native";
 import { router } from "expo-router";
@@ -161,13 +170,17 @@ export type Chat = {
   unreadCount?: number;
   avatar?: string;
   description?: string;
+  /** Locked on this device. Message text for these chats is kept in the OS keystore. */
   isEncrypted?: boolean;
+  /** Legacy field from the old on-device cipher. Loaded only so it can be cleared. Never written back. */
   encryptionKey?: string;
   passcodeHash?: string;
   passcodeSalt?: string;
   recoveryEmail?: string;
   passcodeHint?: string;
   isServerChat?: boolean;
+  /** Server flag: a member is a child or has an unknown account type. */
+  hasChildMember?: boolean;
   notificationSound?: string;
   readReceiptsEnabled?: boolean;
   typingEmoji?: string;
@@ -457,8 +470,8 @@ interface MessagingContextValue {
   getBroadcastsForGroup: (groupId: string) => CheckInBroadcast[];
   setChatPasscode: (chatId: string, passcode: string, recoveryEmail?: string, hint?: string) => Promise<void>;
   removeChatPasscode: (chatId: string) => Promise<void>;
-  verifyChatPasscode: (chatId: string, passcode: string) => boolean;
-  enableChatEncryption: (chatId: string) => Promise<string>;
+  verifyChatPasscode: (chatId: string, passcode: string) => Promise<boolean>;
+  enableChatEncryption: (chatId: string) => Promise<void>;
   disableChatEncryption: (chatId: string) => Promise<void>;
   getDecryptedMessages: (chatId: string) => Message[];
   searchMessages: (filter: SearchFilter) => Array<Message & { chatName: string }>;
@@ -594,6 +607,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const readInFlightRef = useRef<Set<string>>(new Set());
   const missedNotificationMessages = useRef<NotificationMessage[]>([]);
   const missedNotificationFlushScheduled = useRef(false);
+  const messagePersistChain = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { broadcastsRef.current = broadcasts; }, [broadcasts]);
@@ -749,7 +763,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     if (next === messagesRef.current) return;
     messagesRef.current = next;
     setMessages(next);
-    AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(next)).catch(() => {});
+    void persistMessagesAtRest(next).catch(() => {});
   }
 
   function queueOrCommitReactionWrites(writes: ReactionWrite[]) {
@@ -804,7 +818,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         const existing = prev[chatId] || [];
         if (existing.some((m) => m.id === msg.id)) return prev;
         const updated = { ...prev, [chatId]: [...existing, newMsg] };
-        AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+        messagesRef.current = updated;
+        void persistMessagesAtRest(updated).catch(() => {});
         return updated;
       });
 
@@ -863,7 +878,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             isServerChat: true,
           };
           const updated = [placeholder, ...prev];
-          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updated)).catch(() => {});
+          chatsRef.current = updated;
+          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updated))).catch(() => {});
           return updated;
         }
         const updated = prev.map((c) =>
@@ -876,7 +892,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               }
             : c
         );
-        AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updated)).catch(() => {});
+        chatsRef.current = updated;
+        AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updated))).catch(() => {});
         return updated;
       });
     });
@@ -931,7 +948,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           const filtered = chatMsgs.filter((m) => m.id !== localId);
           if (filtered.length === chatMsgs.length) return prev;
           const updated = { ...prev, [chatId]: filtered };
-          AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+          messagesRef.current = updated;
+          void persistMessagesAtRest(updated).catch(() => {});
           // Revert the chat's last-message preview to the last delivered message
           setChats((prevChats) => {
             const last = filtered[filtered.length - 1];
@@ -940,7 +958,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
                 ? { ...c, lastMessage: last?.text ?? "", lastMessageTime: last?.timestamp }
                 : c
             );
-            AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updatedChats)).catch(() => {});
+            chatsRef.current = updatedChats;
+            AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updatedChats))).catch(() => {});
             return updatedChats;
           });
           return updated;
@@ -977,7 +996,14 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         const merged = [...prev];
         let changed = false;
         for (const sc of serverChats) {
-          if (merged.some((c) => c.id === sc.id)) continue;
+          const existing = merged.find((c) => c.id === sc.id);
+          if (existing) {
+            if (existing.hasChildMember !== (sc.hasChildMember === true)) {
+              existing.hasChildMember = sc.hasChildMember === true;
+              changed = true;
+            }
+            continue;
+          }
           const members = sc.members ?? [];
           const otherMembers = members.filter((m) => m.id !== serverUserId);
           const chatName =
@@ -992,11 +1018,13 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             createdAt: sc.lastMessageAt ?? Date.now(),
             unreadCount: 0,
             isServerChat: true,
+            hasChildMember: sc.hasChildMember === true,
           });
           changed = true;
         }
         if (!changed) return prev;
-        AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(merged)).catch(() => {});
+        chatsRef.current = merged;
+        AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(merged))).catch(() => {});
         return merged;
       });
     }).catch(() => {});
@@ -1122,7 +1150,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               : m
           ),
         };
-        AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+        messagesRef.current = updated;
+        void persistMessagesAtRest(updated).catch(() => {});
         return updated;
       });
     });
@@ -1148,25 +1177,22 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       }
 
       let hydratedChats: Chat[];
+      let chatsNeedSeed = false;
       if (chatsStr) {
         const loadedChats: Chat[] = JSON.parse(chatsStr);
         const hasBetaChat = loadedChats.some((c) => c.id === BETA_CHAT_ID);
-        const finalChats = hasBetaChat ? loadedChats : [BETA_CHAT, ...loadedChats];
-        hydratedChats = finalChats;
-        setChats(finalChats);
-        if (!hasBetaChat) {
-          await AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(finalChats));
-        }
+        hydratedChats = hasBetaChat ? loadedChats : [BETA_CHAT, ...loadedChats];
+        chatsNeedSeed = !hasBetaChat;
       } else {
         hydratedChats = [BETA_CHAT];
-        setChats(hydratedChats);
-        await AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(hydratedChats));
+        chatsNeedSeed = true;
       }
 
       // Collect the persisted message snapshot; do NOT call setMessages yet —
       // we wait until after the buffer drain below so a single state update
       // includes any messages that arrived during AsyncStorage hydration.
       let finalMsgs: Record<string, Message[]>;
+      let messagesNeedSeed = false;
       if (messagesStr) {
         const loadedMsgs: Record<string, Message[]> = JSON.parse(messagesStr);
         for (const [chatId, list] of Object.entries(loadedMsgs)) {
@@ -1174,12 +1200,42 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         }
         if (!loadedMsgs[BETA_CHAT_ID]) {
           loadedMsgs[BETA_CHAT_ID] = [BETA_WELCOME_MSG];
-          await AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(loadedMsgs));
+          messagesNeedSeed = true;
         }
         finalMsgs = loadedMsgs;
       } else {
         finalMsgs = { [BETA_CHAT_ID]: [BETA_WELCOME_MSG] };
-        await AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(finalMsgs));
+        messagesNeedSeed = true;
+      }
+
+      const migrated = migrateLegacyDeviceLocks(hydratedChats, finalMsgs);
+      hydratedChats = migrated.chats;
+      finalMsgs = migrated.messages;
+      for (const chat of hydratedChats) {
+        if (!chat.isEncrypted) continue;
+        const stored = await readLockedTexts(chat.id);
+        finalMsgs[chat.id] = applyLockedTexts(finalMsgs[chat.id] ?? [], stored);
+      }
+      chatsRef.current = hydratedChats;
+      setChats(hydratedChats);
+      const lockedIds = new Set(hydratedChats.filter((chat) => chat.isEncrypted).map((chat) => chat.id));
+      // Rewrite locked chats on launch so a crash mid-lock cannot leave message text in AsyncStorage.
+      if (migrated.changed || chatsNeedSeed || messagesNeedSeed || lockedIds.size > 0) {
+        for (const chatId of lockedIds) {
+          await writeLockedTexts(chatId, finalMsgs[chatId] ?? []);
+        }
+        await AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(hydratedChats)));
+        await AsyncStorage.setItem(
+          STORAGE_KEYS.MESSAGES,
+          JSON.stringify(messagesForAsyncStorage(finalMsgs, lockedIds)),
+        );
+        if (migrated.noticeChatNames.length > 0) {
+          const seen = await AsyncStorage.getItem(LEGACY_LOCK_NOTICE_KEY);
+          if (!seen) {
+            await AsyncStorage.setItem(LEGACY_LOCK_NOTICE_KEY, JSON.stringify(migrated.noticeChatNames));
+            Alert.alert(LEGACY_LOCK_NOTICE_TITLE, legacyLockNoticeBody(migrated.noticeChatNames));
+          }
+        }
       }
 
       if (!serverUserIdRef.current && groupsStr) {
@@ -1256,7 +1312,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       setMessages(finalMsgs);
       // Persist the merged snapshot so buffered messages survive app restarts.
       if (bufferedForChats.length) {
-        AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(finalMsgs)).catch(() => {});
+        messagesRef.current = finalMsgs;
+        void persistMessagesAtRest(finalMsgs).catch(() => {});
       }
 
       // 4. Apply chat-list updates for any genuinely new buffered messages.
@@ -1297,7 +1354,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               );
             }
           }
-          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updated)).catch(() => {});
+          chatsRef.current = updated;
+          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updated))).catch(() => {});
           return updated;
         });
       }
@@ -1333,7 +1391,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           const existing = prev[chatId] || [];
           if (existing.some((m) => m.id === msg.id)) return prev;
           const updated = { ...prev, [chatId]: [...existing, newMsg] };
-          AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+          messagesRef.current = updated;
+          void persistMessagesAtRest(updated).catch(() => {});
           return updated;
         });
         const isOwnMessage = !!serverUserIdRef.current && msg.senderId === serverUserIdRef.current;
@@ -1354,7 +1413,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               isServerChat: true,
             };
             const updated = [placeholder, ...prev];
-            AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updated)).catch(() => {});
+            chatsRef.current = updated;
+            AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updated))).catch(() => {});
             return updated;
           }
           const updated = prev.map((c) =>
@@ -1367,7 +1427,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
                 }
               : c
           );
-          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updated)).catch(() => {});
+          chatsRef.current = updated;
+          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updated))).catch(() => {});
           return updated;
         });
       }
@@ -1375,15 +1436,44 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  function lockedChatIds(): Set<string> {
+    return new Set(chatsRef.current.filter((chat) => chat.isEncrypted).map((chat) => chat.id));
+  }
+
+  function persistMessagesAtRest(updated: Record<string, Message[]>): Promise<void> {
+    const run = messagePersistChain.current.then(() => writeMessagesAtRest(updated));
+    messagePersistChain.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async function writeMessagesAtRest(updated: Record<string, Message[]>): Promise<void> {
+    const lockedIds = lockedChatIds();
+    await Promise.all(
+      [...lockedIds].map(async (chatId) => {
+        const list = updated[chatId];
+        if (!list) return;
+        await writeLockedTexts(chatId, list);
+      }),
+    );
+    await AsyncStorage.setItem(
+      STORAGE_KEYS.MESSAGES,
+      JSON.stringify(messagesForAsyncStorage(updated, lockedIds)),
+    );
+  }
+
   async function saveChats(updated: Chat[]) {
+    chatsRef.current = updated;
     setChats(updated);
-    await AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(updated));
+    await AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updated)));
   }
 
   async function saveMessages(updated: Record<string, Message[]>) {
     messagesRef.current = updated;
     setMessages(updated);
-    await AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated));
+    await persistMessagesAtRest(updated);
   }
 
   async function saveCheckInGroups(updated: CheckInGroup[]) {
@@ -1429,7 +1519,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     messagesRef.current = updated;
     setMessages(updated);
     try {
-      await AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated));
+      await persistMessagesAtRest(updated);
     } catch { /* non-fatal — state is updated; persist retried on next write */ }
     // Keep the chat preview in sync with the restored history
     const last = msgs[msgs.length - 1];
@@ -1438,26 +1528,16 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         const next = prev.map((c) =>
           c.id === chatId ? { ...c, lastMessage: last.text, lastMessageTime: last.timestamp } : c
         );
-        AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(next)).catch(() => {});
+        chatsRef.current = next;
+        AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(next))).catch(() => {});
         return next;
       });
     }
   }, []);
 
   const getDecryptedMessages = useCallback(
-    (chatId: string): Message[] => {
-      const chat = chats.find((c) => c.id === chatId);
-      const msgs = messages[chatId] || [];
-      if (!chat?.isEncrypted || !chat.encryptionKey) return msgs;
-      return msgs.map((m) => ({
-        ...m,
-        text: decryptMessage(m.text, chat.encryptionKey!),
-        originalText: m.originalText
-          ? decryptMessage(m.originalText, chat.encryptionKey!)
-          : undefined,
-      }));
-    },
-    [chats, messages]
+    (chatId: string): Message[] => messages[chatId] || [],
+    [messages]
   );
 
   const getBroadcastsForGroup = useCallback(
@@ -1476,14 +1556,11 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         for (const msg of msgs) {
           if (msg.deleted) continue;
 
-          const decryptedText =
-            chat.isEncrypted && chat.encryptionKey
-              ? decryptMessage(msg.text, chat.encryptionKey)
-              : msg.text;
+          const messageText = msg.text;
 
           if (filter.query) {
             const q = filter.query.toLowerCase();
-            if (!decryptedText.toLowerCase().includes(q)) continue;
+            if (!messageText.toLowerCase().includes(q)) continue;
           }
 
           if (filter.startDate && msg.timestamp < filter.startDate) continue;
@@ -1504,7 +1581,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
           if (filter.senderId && msg.senderId !== filter.senderId) continue;
 
-          results.push({ ...msg, text: decryptedText, chatName: chat.name });
+          results.push({ ...msg, text: messageText, chatName: chat.name });
         }
       }
       return results.sort((a, b) => b.timestamp - a.timestamp);
@@ -1820,7 +1897,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       // Auto-translate if the chat has a recipient language set and message is plain text
       let finalText = text;
       let wasTranslated = false;
-      if (text && chat?.recipientLanguage && !audio && !image && !music) {
+      if (text && chat?.recipientLanguage && !chat.hasChildMember && !audio && !image && !music) {
         const sourceLang = profile.primaryLanguage ?? "English";
         if (chat.recipientLanguage.toLowerCase() !== sourceLang.toLowerCase()) {
           try {
@@ -1835,10 +1912,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const storedText =
-        chat?.isEncrypted && chat.encryptionKey
-          ? encryptMessage(finalText, chat.encryptionKey)
-          : finalText;
+      const storedText = finalText;
 
       let serverMedia: ServerImageMedia | undefined;
       if (chat?.isServerChat && serverUserId && image) {
@@ -1879,11 +1953,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         read: false,
         wasTranslated: wasTranslated || undefined,
         translatedTo: wasTranslated ? chat?.recipientLanguage : undefined,
-        originalText: wasTranslated
-          ? (chat?.isEncrypted && chat.encryptionKey
-              ? encryptMessage(text, chat.encryptionKey)
-              : text)
-          : undefined,
+        originalText: wasTranslated ? text : undefined,
       };
 
       if (chat?.isServerChat && serverUserId && (finalText.trim() || serverMedia)) {
@@ -1914,7 +1984,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       await saveMessages(updatedMessages);
 
       const previewText = chat?.isEncrypted
-        ? "🔐 Encrypted message"
+        ? LOCKED_ON_DEVICE_PREVIEW
         : finalText || (music ? `${music.emoji} ${music.title} — ${music.artist}` : audio ? "🎵 Audio message" : image ? "📷 Photo" : "");
       const updatedChats = chats.map((c) =>
         c.id === chatId
@@ -1974,7 +2044,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     const updated = { ...prev, [chatId]: merged };
     messagesRef.current = updated;
     setMessages(updated);
-    AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+    void persistMessagesAtRest(updated).catch(() => {});
     const newest = merged[merged.length - 1];
     if (!newest) return;
     setChats((prevChats) => {
@@ -1987,7 +2057,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           lastMessageTime: newest.timestamp,
         };
       });
-      AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsNext)).catch(() => {});
+      chatsRef.current = chatsNext;
+      AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(chatsNext))).catch(() => {});
       return chatsNext;
     });
   }, [fetchMessages]);
@@ -2324,6 +2395,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const updatedChats = chats.filter((c) => c.id !== chatId);
       const updatedMessages = { ...messages };
       delete updatedMessages[chatId];
+      await deleteLockedTexts(chatId);
       await saveChats(updatedChats);
       await saveMessages(updatedMessages);
     },
@@ -2403,8 +2475,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
   const setChatPasscode = useCallback(
     async (chatId: string, passcode: string, recoveryEmail?: string, hint?: string) => {
-      const salt = genId();
-      const hash = hashPasscode(passcode + salt);
+      const salt = await createPasscodeSalt();
+      const hash = await hashPasscode(passcode, salt);
       const updatedChats = chats.map((c) =>
         c.id === chatId
           ? { ...c, passcodeHash: hash, passcodeSalt: salt, recoveryEmail, passcodeHint: hint }
@@ -2428,54 +2500,53 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   );
 
   const verifyChatPasscode = useCallback(
-    (chatId: string, passcode: string): boolean => {
+    async (chatId: string, passcode: string): Promise<boolean> => {
       const chat = chats.find((c) => c.id === chatId);
       if (!chat?.passcodeHash || !chat.passcodeSalt) return true;
-      const hash = hashPasscode(passcode + chat.passcodeSalt);
+      const hash = await hashPasscode(passcode, chat.passcodeSalt);
       return hash === chat.passcodeHash;
     },
     [chats]
   );
 
   const enableChatEncryption = useCallback(
-    async (chatId: string): Promise<string> => {
-      const key = generateEncryptionKey();
-      const updatedChats = chats.map((c) =>
-        c.id === chatId ? { ...c, isEncrypted: true, encryptionKey: key } : c
+    async (chatId: string): Promise<void> => {
+      const chatMessages = messagesRef.current[chatId] || [];
+      await writeLockedTexts(chatId, chatMessages);
+      const updatedChats = chatsRef.current.map((c) =>
+        c.id === chatId
+          ? { ...c, isEncrypted: true, encryptionKey: undefined, lastMessage: LOCKED_ON_DEVICE_PREVIEW }
+          : c
       );
-      await saveChats(updatedChats);
-
-      const chatMessages = messages[chatId] || [];
-      const encryptedMessages = chatMessages.map((m) => ({
-        ...m,
-        text: m.text ? encryptMessage(m.text, key) : m.text,
-        originalText: m.originalText ? encryptMessage(m.originalText, key) : m.originalText,
-      }));
-      await saveMessages({ ...messages, [chatId]: encryptedMessages });
-      return key;
+      chatsRef.current = updatedChats;
+      setChats(updatedChats);
+      const lockedIds = lockedChatIds();
+      await AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsForAsyncStorage(updatedChats)));
+      await AsyncStorage.setItem(
+        STORAGE_KEYS.MESSAGES,
+        JSON.stringify(messagesForAsyncStorage(messagesRef.current, lockedIds)),
+      );
     },
-    [chats, messages]
+    []
   );
 
   const disableChatEncryption = useCallback(
     async (chatId: string) => {
-      const chat = chats.find((c) => c.id === chatId);
-      if (!chat?.encryptionKey) return;
+      const chat = chatsRef.current.find((c) => c.id === chatId);
+      if (!chat?.isEncrypted) return;
 
-      const chatMessages = messages[chatId] || [];
-      const decryptedMessages = chatMessages.map((m) => ({
-        ...m,
-        text: m.text ? decryptMessage(m.text, chat.encryptionKey!) : m.text,
-        originalText: m.originalText ? decryptMessage(m.originalText, chat.encryptionKey!) : m.originalText,
-      }));
-      await saveMessages({ ...messages, [chatId]: decryptedMessages });
-
-      const updatedChats = chats.map((c) =>
-        c.id === chatId ? { ...c, isEncrypted: false, encryptionKey: undefined } : c
+      const chatMessages = messagesRef.current[chatId] || [];
+      const lastText = [...chatMessages].reverse().find((message) => message.text)?.text;
+      const updatedChats = chatsRef.current.map((c) =>
+        c.id === chatId
+          ? { ...c, isEncrypted: false, encryptionKey: undefined, lastMessage: lastText ?? c.lastMessage }
+          : c
       );
       await saveChats(updatedChats);
+      await saveMessages(messagesRef.current);
+      await deleteLockedTexts(chatId);
     },
-    [chats, messages]
+    []
   );
 
   const addMemberToCheckIn = useCallback(
