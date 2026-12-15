@@ -311,7 +311,7 @@ function StoreTab({
   onPreview: (s: SkinTheme) => void;
   colors: typeof Colors.light;
 }) {
-  const featured = skins.find((s) => s.id === "barry-bonds") ?? skins[0];
+  const featured = skins.find((s) => s.id === "grand-slam") ?? skins[0];
   const rest = skins.filter((s) => s.id !== featured?.id);
 
   if (!featured) {
@@ -347,7 +347,7 @@ function StoreTab({
                 end={{ x: 1, y: 0 }}
               >
                 <Text style={[styles.sampleBubbleText, { color: featured.textOnSent }]}>
-                  762 HRs 🔥
+                  Home run 🔥
                 </Text>
               </LinearGradient>
               <View style={[styles.sampleBubbleReceived, { backgroundColor: featured.receivedBubble }]}>
@@ -403,11 +403,11 @@ function AiLabTab({
   colors: typeof Colors.light;
 }) {
   const examples = [
-    "Taylor Swift Eras Tour",
-    "Golden State Warriors",
+    "Neon concert lights",
+    "Hardwood court under the lights",
     "Cherry Blossom Japan",
     "Cyberpunk Night City",
-    "LeBron Lakers Purple",
+    "Retro basketball court",
     "Deep Ocean Bioluminescence",
   ];
 
@@ -443,7 +443,7 @@ function AiLabTab({
             style={[styles.aiInput, { color: colors.text }]}
             value={aiPrompt}
             onChangeText={setAiPrompt}
-            placeholder="e.g. Barry Bonds baseball skin..."
+            placeholder="e.g. Retro baseball skin with stadium lights..."
             placeholderTextColor={colors.textTertiary}
             multiline
             maxLength={200}

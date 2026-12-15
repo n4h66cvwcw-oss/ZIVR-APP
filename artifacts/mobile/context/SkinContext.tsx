@@ -11,6 +11,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { migrateSkinIds, resolveSkinId } from "@/utils/skin-id";
 
 export type BubbleShape = "rounded" | "pill" | "sharp";
 
@@ -168,23 +169,23 @@ export const OFFICIAL_SKINS: SkinTheme[] = [
     isNew: true,
   },
   {
-    id: "barry-bonds",
-    name: "Barry Bonds HR King",
+    id: "grand-slam",
+    name: "Grand Slam",
     description:
-      "SF Giants black & orange. 762 home runs of pure swagger. The GOAT speaks through your messages.",
+      "Bases loaded under the stadium lights. Grand-slam energy for every chat.",
     emoji: "⚾",
     price: 0,
     category: "sports",
     creator: "official",
-    tags: ["baseball", "giants", "sports", "sf", "bonds"],
-    sentBubble: ["#FD5A1E", "#E8490C"],
-    receivedBubble: "#1D1D1D",
-    chatBackground: ["#0A0A0A", "#1D1D1D"],
-    accentColor: "#FD5A1E",
+    tags: ["baseball", "sports", "grand-slam", "stadium"],
+    sentBubble: ["#347248", "#2C6840"],
+    receivedBubble: "#F4F1E8",
+    chatBackground: ["#07071C", "#28245C"],
+    accentColor: "#2C6840",
     textOnSent: "#FFFFFF",
-    textOnReceived: "#FD5A1E",
+    textOnReceived: "#07071C",
     bubbleShape: "rounded",
-    glowColor: "#FD5A1E44",
+    glowColor: "#34724844",
     owned: true,
     isNew: true,
   },
@@ -240,10 +241,23 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
           AsyncStorage.getItem(STORAGE_KEYS.ai),
           AsyncStorage.getItem(STORAGE_KEYS.balance),
         ]);
-        if (ownedRaw) setOwnedIds(new Set([...FREE_SKIN_IDS, ...JSON.parse(ownedRaw)]));
-        if (activeRaw) setActiveId(activeRaw);
+        const ownedMigration = ownedRaw
+          ? migrateSkinIds(JSON.parse(ownedRaw) as string[])
+          : null;
+        const resolvedActive = activeRaw ? resolveSkinId(activeRaw) : null;
+        if (ownedMigration) {
+          setOwnedIds(new Set([...FREE_SKIN_IDS, ...ownedMigration.ids]));
+        }
+        if (resolvedActive) setActiveId(resolvedActive);
         if (aiRaw) setAiSkins(JSON.parse(aiRaw));
         if (balanceRaw) setCoinBalance(Number(balanceRaw));
+        if (ownedMigration?.changed) {
+          const persisted = [...new Set(ownedMigration.ids)].filter((id) => !FREE_SKIN_IDS.has(id));
+          await AsyncStorage.setItem(STORAGE_KEYS.owned, JSON.stringify(persisted));
+        }
+        if (activeRaw && resolvedActive && resolvedActive !== activeRaw) {
+          await AsyncStorage.setItem(STORAGE_KEYS.active, resolvedActive);
+        }
       } catch {}
     };
     load();
@@ -255,14 +269,15 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   );
 
   const activeSkin = useMemo(
-    () => allSkins.find((s) => s.id === activeId) ?? OFFICIAL_SKINS[0],
+    () => allSkins.find((s) => s.id === resolveSkinId(activeId)) ?? OFFICIAL_SKINS[0],
     [allSkins, activeId]
   );
 
   const applySkin = useCallback(
     async (id: string) => {
-      setActiveId(id);
-      await AsyncStorage.setItem(STORAGE_KEYS.active, id);
+      const resolved = resolveSkinId(id);
+      setActiveId(resolved);
+      await AsyncStorage.setItem(STORAGE_KEYS.active, resolved);
     },
     []
   );

@@ -19,6 +19,7 @@
     "test:crypto": "node --experimental-strip-types --test utils/crypto.test.ts",
     "test:checkins": "node --experimental-strip-types --test utils/checkin-state.test.ts",
     "test:hardening": "node --experimental-strip-types --test utils/endpoint-config.test.ts utils/chat-ai.test.ts utils/no-hardcoded-hosts.test.ts && node scripts/run-messaging-provider-notification-test.js utils/purchases.test.ts",
+    "test:skins": "node --experimental-strip-types --test utils/skin-id.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "postinstall": "node scripts/patch-expo-cli.js",
     "test:account-deletion": "node --experimental-strip-types --test utils/account-deletion.test.ts"
