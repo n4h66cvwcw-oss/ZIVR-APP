@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { useSkin, type SkinTheme } from "@/context/SkinContext";
 import { SKIN_AI_ENABLED } from "@/utils/ai-features";
+import { displaySkinName } from "@/utils/skin-id";
 import { COIN_PURCHASES_ENABLED } from "@/utils/commerce-features";
 import {
   VIBECOIN_PACKAGES,
@@ -72,7 +73,7 @@ export default function SkinStoreScreen() {
   const handleApply = async (skin: SkinTheme) => {
     await applySkin(skin.id);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    showSuccess(`${skin.emoji} ${skin.name} applied!`);
+    showSuccess(`${skin.emoji} ${displaySkinName(skin.name)} applied!`);
     setPreviewSkin(null);
   };
 
@@ -80,7 +81,7 @@ export default function SkinStoreScreen() {
     const result = await purchaseSkin(skin);
     if (result.success) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      showSuccess(`✨ ${skin.name} unlocked!`);
+      showSuccess(`✨ ${displaySkinName(skin.name)} unlocked!`);
     } else {
       Alert.alert("Not Enough ZivCoins", result.message, [{ text: "OK" }]);
     }
@@ -337,7 +338,7 @@ function StoreTab({
         >
           <View style={styles.featuredContent}>
             <Text style={styles.featuredEmoji}>{featured.emoji}</Text>
-            <Text style={styles.featuredName}>{featured.name}</Text>
+            <Text style={styles.featuredName}>{displaySkinName(featured.name)}</Text>
             <Text style={styles.featuredDesc}>{featured.description}</Text>
             <View style={styles.featuredBubbleRow}>
               <LinearGradient
@@ -592,7 +593,7 @@ function MySkinsTab({
             </LinearGradient>
             <View style={styles.mySkinInfo}>
               <Text style={[styles.mySkinName, { color: colors.text }]} numberOfLines={1}>
-                {skin.name}
+                {displaySkinName(skin.name)}
               </Text>
               {activeSkin.id === skin.id ? (
                 <Text style={[styles.mySkinStatus, { color: "#32D74B" }]}>Active</Text>
@@ -651,7 +652,7 @@ function SkinCard({
       </LinearGradient>
       <View style={styles.skinCardInfo}>
         <Text style={styles.skinCardName} numberOfLines={1}>
-          {skin.name}
+          {displaySkinName(skin.name)}
         </Text>
         <Text style={styles.skinCardPrice}>
           {skin.price === 0 ? "Free" : isOwned ? "Owned" : !COIN_PURCHASES_ENABLED ? "Coming soon" : `🪙 ${Math.ceil(skin.price / 10)}`}
@@ -681,7 +682,7 @@ function SkinPreviewModal({
   const sampleMessages = [
     { text: "This skin goes hard 🔥", mine: true },
     { text: "Facts! Love the vibes ✨", mine: false },
-    { text: skin.name, mine: true },
+    { text: displaySkinName(skin.name), mine: true },
   ];
 
   return (
@@ -690,7 +691,7 @@ function SkinPreviewModal({
       <View style={[styles.previewSheet, { backgroundColor: colors.surface }]}>
         <View style={[styles.previewHandle, { backgroundColor: colors.border }]} />
         <Text style={[styles.previewTitle, { color: colors.text }]}>
-          {skin.emoji} {skin.name}
+          {skin.emoji} {displaySkinName(skin.name)}
         </Text>
         <Text style={[styles.previewDesc, { color: colors.textSecondary }]}>
           {skin.description}

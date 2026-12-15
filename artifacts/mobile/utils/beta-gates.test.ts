@@ -4,6 +4,7 @@ import test from "node:test";
 import { CALLS_ENABLED } from "./call-features.ts";
 import { LYRICS_ENABLED } from "./music-features.ts";
 import { buildRegistrationOptions, canSubmitSignup } from "./registration.ts";
+import { displaySkinName, resolveSkinId } from "./skin-id.ts";
 
 test("calls stay off in the beta", () => {
   assert.equal(CALLS_ENABLED, false);
@@ -47,6 +48,19 @@ test("saved gradient names alias to the generic display names", () => {
   assert.doesNotMatch(source, /name: "Crimson Tide"/);
   assert.doesNotMatch(source, /name: "Emerald City"/);
   assert.doesNotMatch(source, /blue and gold/i);
+});
+
+test("gold rush is only an internal alias for the golden hour skin", () => {
+  assert.equal(displaySkinName("Gold Rush"), "Golden Hour");
+  assert.equal(displaySkinName("Golden Hour"), "Golden Hour");
+  assert.equal(resolveSkinId("gold-rush"), "gold-rush");
+  const source = readFileSync(new URL("../context/SkinContext.tsx", import.meta.url), "utf8");
+  assert.match(source, /id: "gold-rush"/);
+  assert.match(source, /name: "Golden Hour"/);
+  assert.doesNotMatch(source, /name: "Gold Rush"/);
+  const store = readFileSync(new URL("../app/skin-store.tsx", import.meta.url), "utf8");
+  assert.match(store, /displaySkinName\(skin\.name\)/);
+  assert.doesNotMatch(store, /Gold Rush/);
 });
 
 test("signup does not require a phone number", () => {
