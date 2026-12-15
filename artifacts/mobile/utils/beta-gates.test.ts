@@ -50,17 +50,24 @@ test("saved gradient names alias to the generic display names", () => {
   assert.doesNotMatch(source, /blue and gold/i);
 });
 
-test("gold rush is only an internal alias for the golden hour skin", () => {
-  assert.equal(displaySkinName("Gold Rush"), "Golden Hour");
-  assert.equal(displaySkinName("Golden Hour"), "Golden Hour");
+test("gold rush and the retired skin label alias to sunset gold", () => {
+  assert.equal(displaySkinName("Gold Rush"), "Sunset Gold");
+  assert.equal(displaySkinName("Golden Hour"), "Sunset Gold");
+  assert.equal(displaySkinName("Sunset Gold"), "Sunset Gold");
   assert.equal(resolveSkinId("gold-rush"), "gold-rush");
   const source = readFileSync(new URL("../context/SkinContext.tsx", import.meta.url), "utf8");
   assert.match(source, /id: "gold-rush"/);
-  assert.match(source, /name: "Golden Hour"/);
+  assert.match(source, /name: "Sunset Gold"/);
   assert.doesNotMatch(source, /name: "Gold Rush"/);
+  assert.doesNotMatch(source, /name: "Golden Hour"/);
   const store = readFileSync(new URL("../app/skin-store.tsx", import.meta.url), "utf8");
   assert.match(store, /displaySkinName\(skin\.name\)/);
+  assert.match(store, /displaySkinName\(featured\.name\)/);
   assert.doesNotMatch(store, /Gold Rush/);
+  assert.doesNotMatch(store, /Golden Hour/);
+  const gradients = readFileSync(new URL("../context/ProfileContext.tsx", import.meta.url), "utf8");
+  assert.match(gradients, /id: 18,\s+name: "Golden Hour"/);
+  assert.doesNotMatch(gradients, /"Golden Hour":/);
 });
 
 test("signup does not require a phone number", () => {

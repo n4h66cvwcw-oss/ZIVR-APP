@@ -133,7 +133,7 @@ export const OFFICIAL_SKINS: SkinTheme[] = [
   },
   {
     id: "gold-rush",
-    name: "Golden Hour",
+    name: "Sunset Gold",
     description: "Premium gold and champagne. Because you deserve the best.",
     emoji: "🏆",
     price: 299,

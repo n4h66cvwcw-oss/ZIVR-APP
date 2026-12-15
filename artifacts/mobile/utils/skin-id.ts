@@ -10,7 +10,8 @@ export function resolveSkinId(id: string): string {
 
 /** Display names that may already be saved. Never show the old string. */
 const SKIN_NAME_ALIASES: Record<string, string> = {
-  "Gold Rush": "Golden Hour",
+  "Gold Rush": "Sunset Gold",
+  "Golden Hour": "Sunset Gold",
 };
 
 export function displaySkinName(name: string): string {
