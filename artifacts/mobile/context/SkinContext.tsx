@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getAuthHeaders } from "@/context/ServerContext";
 import { AI_FEATURE_DISABLED_BETA, SKIN_AI_ENABLED } from "@/utils/ai-features";
+import { COIN_PURCHASES_ENABLED } from "@/utils/commerce-features";
 import { configuredEndpoints } from "@/utils/endpoint-config";
 import React, {
   createContext,
@@ -269,6 +270,9 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const purchaseSkin = useCallback(
     async (skin: SkinTheme): Promise<{ success: boolean; message: string }> => {
       if (ownedIds.has(skin.id)) return { success: true, message: "Already owned" };
+      if (!COIN_PURCHASES_ENABLED && skin.price > 0) {
+        return { success: false, message: "Coming soon" };
+      }
 
       const priceCents = skin.price;
       const priceCoins = Math.ceil(priceCents / 10);
