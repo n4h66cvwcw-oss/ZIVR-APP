@@ -20,8 +20,26 @@ export type AccountDeletionResult =
       cleared: false;
       status: number;
       error: string;
+      code?: string;
       children?: LinkedChild[];
     };
+
+/** Refusal codes from DELETE /api/users/:id on the live API. */
+export const ACCOUNT_DELETION_CODES = {
+  legalHold: "LEGAL_HOLD",
+  childDeletionDisabled: "CHILD_DELETION_DISABLED",
+  childrenPresent: "children-present",
+} as const;
+
+const DELETION_PLAIN_MESSAGES: Record<string, string> = {
+  LEGAL_HOLD: "This account can't be deleted while a legal hold is in place.",
+  CHILD_DELETION_DISABLED: "Child accounts can't be deleted from the app.",
+  "children-present": "This account has linked child accounts. Confirm deletion of those accounts to continue.",
+};
+
+export const RECOVERY_CODE_MISMATCH_MESSAGE = "That recovery code doesn't match. Your account was not deleted.";
+export const DELETE_SIGN_IN_AGAIN_MESSAGE = "Sign in again, then try deleting your account.";
+export const DELETE_FAILED_MESSAGE = "Couldn't delete your account. Nothing on this device was removed.";
 
 export type AccountStorage = {
   getAllKeys?: () => Promise<readonly string[]>;
@@ -127,6 +145,42 @@ export async function clearStoredAccountData(
   }
 }
 
+function responseCode(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Plain sentences for the live delete API.
+ * 409 LEGAL_HOLD, CHILD_DELETION_DISABLED, and children-present, plus 401.
+ */
+export function accountDeletionFailureMessage(
+  status: number,
+  body: { error?: unknown; code?: unknown; children?: unknown },
+): { error: string; code?: string } {
+  const explicit = responseCode(body.code);
+  const errorText = typeof body.error === "string" ? body.error : "";
+  const named = explicit && DELETION_PLAIN_MESSAGES[explicit]
+    ? explicit
+    : (DELETION_PLAIN_MESSAGES[errorText] ? errorText : undefined);
+  if (status === 409 && named) {
+    return { error: DELETION_PLAIN_MESSAGES[named], code: named };
+  }
+  if (status === 409 && linkedChildren(body.children)) {
+    return {
+      error: DELETION_PLAIN_MESSAGES["children-present"],
+      code: ACCOUNT_DELETION_CODES.childrenPresent,
+    };
+  }
+  if (status === 401) {
+    if (/recovery/i.test(errorText)) {
+      return { error: RECOVERY_CODE_MISMATCH_MESSAGE, ...(explicit ? { code: explicit } : {}) };
+    }
+    return { error: DELETE_SIGN_IN_AGAIN_MESSAGE, ...(explicit ? { code: explicit } : {}) };
+  }
+  const error = errorText || DELETE_FAILED_MESSAGE;
+  return { error, ...(explicit ? { code: explicit } : {}) };
+}
+
 function linkedChildren(value: unknown): LinkedChild[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const children = value.flatMap((item) => {
@@ -178,8 +232,8 @@ export async function performAccountDeletion(
       },
       body: JSON.stringify({
         confirmation: input.confirmation.trim(),
+        deleteChildAccounts: input.deleteChildAccounts === true,
         ...(input.recoveryCode?.trim() ? { recoveryCode: input.recoveryCode.trim() } : {}),
-        ...(input.deleteChildAccounts === true ? { deleteChildAccounts: true } : {}),
       }),
     });
   } catch {
@@ -192,15 +246,20 @@ export async function performAccountDeletion(
   }
 
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: string; children?: unknown };
+    const body = await response.json().catch(() => ({})) as {
+      error?: unknown;
+      code?: unknown;
+      children?: unknown;
+    };
+    const failure = accountDeletionFailureMessage(response.status, body);
+    const children = linkedChildren(body.children);
     return {
       ok: false,
       cleared: false,
       status: response.status,
-      error: typeof body.error === "string" && body.error
-        ? body.error
-        : "Couldn't delete your account. Nothing on this device was removed.",
-      ...(linkedChildren(body.children) ? { children: linkedChildren(body.children) } : {}),
+      error: failure.error,
+      ...(failure.code ? { code: failure.code } : {}),
+      ...(children ? { children } : {}),
     };
   }
 

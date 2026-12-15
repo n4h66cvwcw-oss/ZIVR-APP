@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  ACCOUNT_DELETION_CODES,
   clearStoredAccountData,
   confirmationAccepted,
+  DELETE_SIGN_IN_AGAIN_MESSAGE,
   deletionBlockedByChildren,
   performAccountDeletion,
+  RECOVERY_CODE_MISMATCH_MESSAGE,
   SECURE_SERVER_IDENTITY_KEY,
   type AccountStorage,
 } from "./account-deletion.ts";
@@ -89,8 +92,11 @@ test("local session is cleared only after a 2xx delete response", async () => {
       assert.equal(init?.method, "DELETE");
       const headers = init?.headers as Record<string, string>;
       assert.equal(headers["X-Auth-Token"], "token");
-      assert.equal(JSON.parse(String(init?.body)).confirmation, "DELETE");
-      assert.equal(JSON.parse(String(init?.body)).recoveryCode, "saved-code");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        confirmation: "DELETE",
+        recoveryCode: "saved-code",
+        deleteChildAccounts: false,
+      });
       return new Response(null, { status: 204 });
     },
   });
@@ -122,8 +128,11 @@ test("a failed delete does not clear the local session", async () => {
     }),
   });
   assert.equal(failed.ok, false);
-  if (!failed.ok) assert.equal(failed.cleared, false);
-  assert.equal(failed.ok === false && failed.error, "Invalid recovery code");
+  if (!failed.ok) {
+    assert.equal(failed.cleared, false);
+    assert.equal(failed.status, 401);
+    assert.equal(failed.error, RECOVERY_CODE_MISMATCH_MESSAGE);
+  }
   assert.equal(secureDeleted, false);
   assert.equal(storage.snapshot()["@zivr_server_auth_token"], "token");
   assert.equal(storage.removed.length, 0);
@@ -135,17 +144,94 @@ test("a failed delete does not clear the local session", async () => {
     confirmation: "DELETE",
   }, {
     storage,
-    fetch: async () => new Response(JSON.stringify({
-      error: "This account has linked child accounts. Confirm deletion of those accounts to continue.",
-      children: [{ id: "child-1", displayName: "Sam", username: "sam" }],
-    }), { status: 409, headers: { "content-type": "application/json" } }),
+    fetch: async (_url, init) => {
+      assert.equal(JSON.parse(String(init?.body)).deleteChildAccounts, false);
+      return new Response(JSON.stringify({
+        code: "children-present",
+        error: "This account has linked child accounts. Confirm deletion of those accounts to continue.",
+        children: [{ id: "child-1", displayName: "Sam", username: "sam" }],
+      }), { status: 409, headers: { "content-type": "application/json" } });
+    },
   });
   assert.equal(needsChildren.ok, false);
   if (!needsChildren.ok) {
     assert.equal(needsChildren.status, 409);
+    assert.equal(needsChildren.code, ACCOUNT_DELETION_CODES.childrenPresent);
+    assert.equal(
+      needsChildren.error,
+      "This account has linked child accounts. Confirm deletion of those accounts to continue.",
+    );
     assert.deepEqual(needsChildren.children, [{ id: "child-1", displayName: "Sam", username: "sam" }]);
   }
   assert.equal(storage.snapshot()["@zivr_messages"], "[{\"text\":\"stay\"}]");
+
+  const legalHold = await performAccountDeletion({
+    apiBase: "https://api.example/api",
+    userId: "user-1",
+    authToken: "token",
+    confirmation: "DELETE",
+    recoveryCode: "saved-code",
+    deleteChildAccounts: true,
+  }, {
+    storage,
+    fetch: async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        confirmation: "DELETE",
+        recoveryCode: "saved-code",
+        deleteChildAccounts: true,
+      });
+      return new Response(JSON.stringify({ code: "LEGAL_HOLD", error: "LEGAL_HOLD" }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(legalHold.ok, false);
+  if (!legalHold.ok) {
+    assert.equal(legalHold.code, "LEGAL_HOLD");
+    assert.equal(legalHold.error, "This account can't be deleted while a legal hold is in place.");
+    assert.equal(legalHold.cleared, false);
+  }
+
+  const childDeletionOff = await performAccountDeletion({
+    apiBase: "https://api.example/api",
+    userId: "user-1",
+    authToken: "token",
+    confirmation: "jay",
+    username: "jay",
+    deleteChildAccounts: true,
+  }, {
+    storage,
+    fetch: async (_url, init) => {
+      assert.equal(JSON.parse(String(init?.body)).confirmation, "jay");
+      assert.equal(JSON.parse(String(init?.body)).deleteChildAccounts, true);
+      return new Response(JSON.stringify({ error: "CHILD_DELETION_DISABLED" }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(childDeletionOff.ok, false);
+  if (!childDeletionOff.ok) {
+    assert.equal(childDeletionOff.code, "CHILD_DELETION_DISABLED");
+    assert.equal(childDeletionOff.error, "Child accounts can't be deleted from the app.");
+  }
+
+  const unsigned = await performAccountDeletion({
+    apiBase: "https://api.example/api",
+    userId: "user-1",
+    authToken: "token",
+    confirmation: "DELETE",
+  }, {
+    storage,
+    fetch: async () => new Response(JSON.stringify({ error: "Invalid or missing auth token" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    }),
+  });
+  assert.equal(unsigned.ok, false);
+  if (!unsigned.ok) assert.equal(unsigned.error, DELETE_SIGN_IN_AGAIN_MESSAGE);
+  assert.equal(storage.snapshot()["@zivr_server_auth_token"], "token");
 
   const offline = await performAccountDeletion({
     apiBase: "https://api.example/api",
