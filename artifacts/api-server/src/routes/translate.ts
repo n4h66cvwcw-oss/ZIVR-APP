@@ -1,13 +1,8 @@
 import { Router } from "express";
-import Anthropic from "@anthropic-ai/sdk";
+import { anthropicClient, childContentAiAllowed } from "../lib/ai-gate";
 import { logger } from "../lib/logger";
 
 const router = Router();
-
-const anthropic = new Anthropic({
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"] ?? "placeholder",
-});
 
 router.post("/translate", async (req, res) => {
   const { text, targetLanguage, sourceLanguage } = req.body as {
@@ -21,6 +16,11 @@ router.post("/translate", async (req, res) => {
     return;
   }
 
+  if (!childContentAiAllowed()) {
+    res.json({ translatedText: text, targetLanguage });
+    return;
+  }
+
   // Don't bother translating if source === target
   if (sourceLanguage && sourceLanguage.toLowerCase() === targetLanguage.toLowerCase()) {
     res.json({ translatedText: text, targetLanguage });
@@ -29,6 +29,7 @@ router.post("/translate", async (req, res) => {
 
   try {
     const sourcePart = sourceLanguage ? ` The source language is ${sourceLanguage}.` : "";
+    const anthropic = anthropicClient();
     const message = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 8192,
@@ -41,7 +42,7 @@ router.post("/translate", async (req, res) => {
     });
 
     const block = message.content[0];
-    const translatedText = block.type === "text" ? block.text.trim() : text;
+    const translatedText = block?.type === "text" ? (block.text ?? "").trim() : text;
     res.json({ translatedText, targetLanguage });
   } catch (err) {
     logger.error(err, "Translation failed");

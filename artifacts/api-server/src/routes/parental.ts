@@ -1,6 +1,15 @@
 import { Router } from "express";
 import { query, queryOne } from "../lib/db";
 import { getAuthUserId, signToken } from "../lib/auth";
+import {
+  ACCOUNT_FROZEN,
+  ACCOUNT_FROZEN_MESSAGE,
+  CHILD_ACCOUNTS_DISABLED,
+  CHILD_ACCOUNTS_DISABLED_MESSAGE,
+  childAccountsEnabled,
+  isFrozenChild,
+  loadFreezeSubject,
+} from "../lib/child-accounts";
 import { getIO } from "../lib/socket";
 import { sendExpoPush } from "../lib/push";
 import {
@@ -12,7 +21,7 @@ const router = Router();
 
 /** Verify the request is authenticated as a parent of the given child. */
 async function requireParentOf(req: Parameters<typeof getAuthUserId>[0], childId: string): Promise<string | null> {
-  const authUserId = getAuthUserId(req);
+  const authUserId = await getAuthUserId(req);
   if (!authUserId) return null;
   const link = await queryOne<{ parent_id: string }>(
     `SELECT parent_id FROM vm_parent_child WHERE parent_id = $1 AND child_id = $2`,
@@ -23,7 +32,7 @@ async function requireParentOf(req: Parameters<typeof getAuthUserId>[0], childId
 
 /** Allow either the child themself or one of their parents. */
 async function requireParentOrSelf(req: Parameters<typeof getAuthUserId>[0], childId: string): Promise<string | null> {
-  const authUserId = getAuthUserId(req);
+  const authUserId = await getAuthUserId(req);
   if (!authUserId) return null;
   if (authUserId === childId) return authUserId;
   const link = await queryOne<{ parent_id: string }>(
@@ -36,7 +45,7 @@ async function requireParentOrSelf(req: Parameters<typeof getAuthUserId>[0], chi
 // ── Content alert preferences ─────────────────────────────────────────────────
 router.get("/alert-preferences", async (req, res) => {
   try {
-    const parentId = getAuthUserId(req);
+    const parentId = await getAuthUserId(req);
     if (!parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -66,7 +75,7 @@ router.get("/alert-preferences", async (req, res) => {
 
 router.put("/alert-preferences", async (req, res) => {
   try {
-    const parentId = getAuthUserId(req);
+    const parentId = await getAuthUserId(req);
     if (!parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -114,9 +123,14 @@ router.post("/children", async (req, res) => {
       return;
     }
 
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
+      return;
+    }
+
+    if (!childAccountsEnabled()) {
+      res.status(403).json({ error: CHILD_ACCOUNTS_DISABLED_MESSAGE, code: CHILD_ACCOUNTS_DISABLED });
       return;
     }
 
@@ -169,6 +183,15 @@ router.post("/children/:childId/token", async (req, res) => {
       res.status(403).json({ error: "Only this child's parent can fetch their credential" });
       return;
     }
+    const child = await loadFreezeSubject(childId);
+    if (!child) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    if (isFrozenChild(child)) {
+      res.status(403).json({ error: ACCOUNT_FROZEN_MESSAGE, code: ACCOUNT_FROZEN });
+      return;
+    }
     await query(`UPDATE vm_users SET token_claimed = true WHERE id = $1`, [childId]);
     res.json({ authToken: signToken(childId) });
   } catch (err) {
@@ -181,7 +204,7 @@ router.get("/children", async (req, res) => {
   try {
     const { parentId } = req.query as { parentId: string };
     if (!parentId) { res.status(400).json({ error: "parentId required" }); return; }
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId || authUserId !== parentId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -594,7 +617,13 @@ router.get("/children/:childId/flags", async (req, res) => {
       senderName: string | null; chatId: string | null;
     }>(
       `SELECT cf.id,
-              cf.flagged_text  AS "flaggedText",
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM content_reports cr
+                   WHERE cr.reason = 'csam' AND cr.message_id = cf.message_id
+                ) THEN NULL
+                ELSE cf.flagged_text
+              END AS "flaggedText",
               cf.severity,
               cf.ai_reason     AS "aiReason",
               cf.is_reviewed   AS "isReviewed",

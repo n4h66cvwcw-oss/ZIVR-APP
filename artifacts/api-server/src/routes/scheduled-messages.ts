@@ -1,8 +1,10 @@
 import { Router } from "express";
 import pool, { query, queryOne } from "../lib/db";
 import { getAuthUserId } from "../lib/auth";
-import { getIO, checkContentForChild } from "../lib/socket";
-import { sendExpoPush } from "../lib/push";
+import { frozenMessagingBlock } from "../lib/child-accounts";
+import { checkContentForChild } from "../lib/socket";
+import { fanoutMessage, pushTokensForChat } from "../lib/realtime-bus";
+import { messagePushData, sendExpoPush } from "../lib/push";
 import {
   checkDirectContactAllowed,
   checkGroupContactsAllowed,
@@ -10,6 +12,7 @@ import {
   MAX_GROUP_MEMBERS,
 } from "../lib/approvals";
 import { logger } from "../lib/logger";
+import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "../lib/blocks";
 
 const router = Router();
 const MIN_LEAD_MS = 30_000;
@@ -89,6 +92,13 @@ function parseInput(body: unknown, partial = false) {
 }
 
 async function getChatPermission(chatId: string, senderId: string) {
+  const actor = await queryOne<{ account_type: string | null }>(
+    `SELECT account_type FROM vm_users WHERE id = $1`,
+    [senderId],
+  );
+  if (actor?.account_type === "agent") {
+    return { allowed: false as const, status: 403, error: "Agents cannot schedule messages on the member route" };
+  }
   const chat = await queryOne<{ type: "direct" | "group"; name: string | null }>(
     `SELECT c.type, c.name
        FROM vm_chats c
@@ -97,6 +107,8 @@ async function getChatPermission(chatId: string, senderId: string) {
     [chatId, senderId],
   );
   if (!chat) return { allowed: false as const, status: 404, error: "Chat not found or sender is not a member" };
+  const freeze = await frozenMessagingBlock(chatId, senderId);
+  if (freeze) return { allowed: false as const, status: 403, error: freeze.error, code: freeze.code };
 
   const members = await query<{ user_id: string }>(
     `SELECT user_id FROM vm_chat_members WHERE chat_id = $1`,
@@ -112,6 +124,9 @@ async function getChatPermission(chatId: string, senderId: string) {
           ? "This contact has been blocked by a parent."
           : "Waiting for parent approval before scheduling messages to this contact." };
       }
+      if (await eitherUserBlocked(senderId, other.user_id)) {
+        return { allowed: false as const, status: 403, error: CANT_MESSAGE_THIS_USER };
+      }
     }
   } else {
     if (members.length > MAX_GROUP_MEMBERS) {
@@ -125,11 +140,11 @@ async function getChatPermission(chatId: string, senderId: string) {
         : "Waiting for parent approval before scheduling messages in this group." };
     }
   }
-  return { allowed: true as const, chatName: chat.name };
+  return { allowed: true as const, chatName: chat.name, type: chat.type };
 }
 
 router.get("/", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const rows = await query<ScheduledRow>(
     `SELECT sm.*, COALESCE(c.name, other.display_name, 'Chat') AS chat_name
@@ -148,12 +163,18 @@ router.get("/", async (req, res) => {
 });
 
 router.post("/", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const input = parseInput(req.body);
   if ("error" in input) return res.status(400).json({ error: input.error });
   const permission = await getChatPermission(input.chatId!, senderId);
-  if (!permission.allowed) return res.status(permission.status).json({ error: permission.error });
+  if (!permission.allowed) {
+    const code = "code" in permission ? permission.code : undefined;
+    return res.status(permission.status).json({
+      error: permission.error,
+      ...(code ? { code } : {}),
+    });
+  }
 
   const now = Date.now();
   const row = await queryOne<ScheduledRow>(
@@ -167,7 +188,7 @@ router.post("/", async (req, res) => {
 });
 
 router.patch("/:scheduledMessageId", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const input = parseInput(req.body, true);
   if ("error" in input) return res.status(400).json({ error: input.error });
@@ -208,7 +229,7 @@ router.patch("/:scheduledMessageId", async (req, res) => {
 });
 
 router.delete("/:scheduledMessageId", async (req, res) => {
-  const senderId = getAuthUserId(req);
+  const senderId = await getAuthUserId(req);
   if (!senderId) return res.status(401).json({ error: "Authentication required" });
   const result = await queryOne<{ id: string }>(
     `UPDATE vm_scheduled_messages
@@ -335,20 +356,21 @@ export async function dispatchDueMessages(options: { senderId?: string } = {}) {
         type: "text",
         createdAt,
       };
-      getIO()?.to(`chat:${item.chat_id}`).emit("message:new", outgoing);
+      // Same push payload as live sends. Blockers are omitted inside
+      // pushTokensForChat, and fanoutMessage emits message:hidden to them.
+      await fanoutMessage(outgoing);
       void checkContentForChild(messageId, item.chat_id, item.sender_id, item.text);
 
-      const offline = await query<{ push_token: string | null }>(
-        `SELECT u.push_token FROM vm_chat_members cm
-          JOIN vm_users u ON u.id = cm.user_id
-         WHERE cm.chat_id = $1 AND cm.user_id != $2 AND u.is_online = false`,
-        [item.chat_id, item.sender_id],
-      );
-      const tokens = offline.map((member) => member.push_token)
-        .filter((token): token is string => !!token && token.startsWith("ExponentPushToken"));
+      const tokens = await pushTokensForChat(item.chat_id, item.sender_id);
       if (tokens.length) {
         const preview = item.text.length > 80 ? `${item.text.slice(0, 80)}…` : item.text;
-        await sendExpoPush(tokens, sender?.display_name ?? "New message", preview, "default");
+        await sendExpoPush(
+          tokens,
+          sender?.display_name ?? "New message",
+          preview,
+          "default",
+          messagePushData(item.chat_id, messageId),
+        );
       }
     } catch (error) {
       logger.error({ err: error, scheduledMessageId: item.id }, "Scheduled message dispatch failed");

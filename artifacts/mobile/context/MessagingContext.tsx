@@ -22,11 +22,9 @@ import {
   generateEncryptionKey,
 } from "@/utils/crypto";
 import { Alert } from "react-native";
-import { router } from "expo-router";
 import {
   useServer,
   type MessageDelivery,
-  type MessageReactionEvent,
   type ServerMessage,
   type ServerUser,
   type ServerCheckInBroadcast,
@@ -39,20 +37,13 @@ import {
   migrateLegacyCheckins,
   shouldMarkCheckinRepliesRead,
 } from "@/utils/checkin-state";
-import {
-  applyReactionWrites,
-  hasServerMessage,
-  localFieldsFromServerMessage,
-  reactionPostId,
-  toggleReaction,
-  type ReactionWrite,
-} from "@/utils/message-reactions";
 import { imageMediaFromParts, type ServerImageMedia } from "@/utils/message-outbox";
+import { directChatHiddenByBlock } from "@/utils/safety";
 import {
-  imageAttachmentFromServerMedia,
+  hasServerMessage,
+  localMessageFromServer,
   messagePreviewText,
   reviveCachedMessage,
-  coerceEpochMillis,
 } from "@/utils/message-time";
 
 export type AudioAttachment = {
@@ -121,13 +112,6 @@ export type Message = {
   musicAttachment?: MusicAttachment;
   formatting?: MessageFormatting;
   reactions?: Record<string, string[]>;
-  /**
-   * Sender's client id (`message:send` localId). Reaction fanout calls this `clientId`.
-   * On the sending phone `id` stays this value; the other phone's `id` is the server uuid.
-   */
-  localId?: string;
-  /** `vm_messages.id` learned from the send echo or a reaction payload. */
-  serverMessageId?: string;
   read?: boolean;
   deliveredAt?: number;
   deleted?: boolean;
@@ -270,6 +254,7 @@ const STORAGE_KEYS = {
   ME: "@zivr_me",
   SORT_MODE: "@zivr_sort_mode",
   PENDING_CHECKINS: "@zivr_pending_checkins",
+  BLOCKED: "@zivr_blocked_user_ids",
 };
 const scopedStorageKey = (key: string, userId: string | null) => userId ? `${key}:${userId}` : key;
 
@@ -463,6 +448,9 @@ interface MessagingContextValue {
   getDecryptedMessages: (chatId: string) => Message[];
   searchMessages: (filter: SearchFilter) => Array<Message & { chatName: string }>;
   generateChatPdfHtml: (chatId: string, options?: PdfExportOptions) => string;
+  blockedUserIds: string[];
+  rememberBlockedUser: (userId: string) => void;
+  forgetBlockedUser: (userId: string) => void;
 }
 
 const MessagingContext = createContext<MessagingContextValue | null>(null);
@@ -477,31 +465,6 @@ function imageForLocalCache(image: ImageAttachment): ImageAttachment {
   delete cached.base64;
   delete cached.mimeType;
   return cached;
-}
-
-/** Server row → local message, keeping reaction ids and the image data URL. */
-function inboundMessageFromServer(msg: ServerMessage): Message {
-  const timestamp = coerceEpochMillis(msg.createdAt);
-  const base = localFieldsFromServerMessage({
-    id: msg.id,
-    chatId: msg.chatId,
-    text: typeof msg.text === "string" ? msg.text : "",
-    senderId: msg.senderId,
-    createdAt: Number.isFinite(timestamp) ? timestamp : 0,
-    localId: msg.localId,
-    clientId: msg.clientId,
-    reactions: msg.reactions,
-  });
-  const imageAttachment = imageAttachmentFromServerMedia(msg.media);
-  return imageAttachment ? { ...base, imageAttachment } : base;
-}
-
-function inboundPreview(msg: ServerMessage, message: Message): { preview: string; timestamp: number } {
-  const preview = messagePreviewText(message);
-  return {
-    preview: preview || (typeof msg.text === "string" ? msg.text : ""),
-    timestamp: message.timestamp,
-  };
 }
 
 function fromServerCheckinGroup(group: ServerCheckInGroup): CheckInGroup {
@@ -543,9 +506,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const {
     serverUserId,
     onNewMessage,
+    onMessageHidden,
+    onMessageRemoved,
+    listBlockedUsers,
     sendServerMessage,
-    postMessageReaction,
-    onMessageReaction,
     fetchMessages,
     getOrCreateDirectChat,
     onReadReceipt,
@@ -573,10 +537,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const [sortMode, setSortModeState] = useState<ChatSortMode>("recent");
 
   const sentLocalIds = useRef<Set<string>>(new Set());
-  // localId -> server uuid, filled when the message:new echo arrives before state does.
-  const serverIdsByLocalId = useRef<Map<string, string>>(new Map());
-  const pendingReactionWrites = useRef<ReactionWrite[]>([]);
-  const refreshServerReactionsRef = useRef<(chatId: string) => void>(() => {});
   // Synchronous guard: message IDs that have already been dispatched into state.
   // Updated atomically at the top of the onNewMessage handler so that two
   // rapid deliveries of the same server ID (e.g. socket auto-reconnect +
@@ -591,12 +551,85 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const chatsRef = useRef(chats);
   const messagesRef = useRef(messages);
   const broadcastsRef = useRef(broadcasts);
+  const [blockedIds, setBlockedIds] = useState<ReadonlySet<string>>(new Set());
+  const blockedIdsRef = useRef(blockedIds);
+  blockedIdsRef.current = blockedIds;
   const readInFlightRef = useRef<Set<string>>(new Set());
   const missedNotificationMessages = useRef<NotificationMessage[]>([]);
   const missedNotificationFlushScheduled = useRef(false);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { broadcastsRef.current = broadcasts; }, [broadcasts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void AsyncStorage.getItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId)).then((raw) => {
+      if (cancelled || !raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      setBlockedIds(new Set(parsed.filter((id): id is string => typeof id === "string")));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [serverUserId]);
+
+  useEffect(() => {
+    if (!serverUserId) return;
+    let cancelled = false;
+    void listBlockedUsers().then((rows) => {
+      if (cancelled || !rows) return;
+      const next = new Set(rows.map((row) => row.userId));
+      setBlockedIds(next);
+      AsyncStorage.setItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId), JSON.stringify([...next])).catch(() => {});
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [serverUserId, listBlockedUsers]);
+
+  const rememberBlockedUser = useCallback((userId: string) => {
+    setBlockedIds((prev) => {
+      if (prev.has(userId)) return prev;
+      const next = new Set(prev);
+      next.add(userId);
+      AsyncStorage.setItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId), JSON.stringify([...next])).catch(() => {});
+      return next;
+    });
+  }, [serverUserId]);
+
+  const forgetBlockedUser = useCallback((userId: string) => {
+    setBlockedIds((prev) => {
+      if (!prev.has(userId)) return prev;
+      const next = new Set(prev);
+      next.delete(userId);
+      AsyncStorage.setItem(scopedStorageKey(STORAGE_KEYS.BLOCKED, serverUserId), JSON.stringify([...next])).catch(() => {});
+      return next;
+    });
+  }, [serverUserId]);
+
+  useEffect(() => {
+    const unsubHidden = onMessageHidden((data) => {
+      seenMessageIds.current.add(data.messageId);
+    });
+    const unsubRemoved = onMessageRemoved((data) => {
+      seenMessageIds.current.add(data.messageId);
+      setMessages((prev) => {
+        const list = prev[data.chatId];
+        if (!list) return prev;
+        const updated = {
+          ...prev,
+          [data.chatId]: list.map((message) =>
+            message.id === data.messageId
+              ? { ...message, text: "", deleted: true, imageAttachment: undefined }
+              : message
+          ),
+        };
+        AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+        return updated;
+      });
+    });
+    return () => {
+      unsubHidden();
+      unsubRemoved();
+    };
+  }, [onMessageHidden, onMessageRemoved]);
 
   // Always-current server user id without stale closure captures.
   const serverUserIdRef = useRef(serverUserId);
@@ -611,7 +644,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const activeChatIdRef = useRef<string | null>(null);
   const setActiveChatId = useCallback((id: string | null) => {
     activeChatIdRef.current = id;
-    if (id) refreshServerReactionsRef.current(id);
   }, []);
 
   useEffect(() => {
@@ -728,81 +760,35 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  function reactionWritesForKnownMessage(msg: ServerMessage): ReactionWrite[] {
-    const clientId = msg.localId ?? msg.clientId;
-    if (clientId) {
-      return [{
-        kind: "link",
-        chatId: msg.chatId,
-        localId: clientId,
-        serverId: msg.id,
-        reactions: msg.reactions,
-      }];
-    }
-    if (!msg.reactions) return [];
-    return [{ kind: "snapshot", chatId: msg.chatId, messageId: msg.id, reactions: msg.reactions }];
-  }
-
-  function commitReactionWrites(writes: ReactionWrite[]) {
-    if (!writes.length) return;
-    const next = applyReactionWrites(messagesRef.current, writes);
-    if (next === messagesRef.current) return;
-    messagesRef.current = next;
-    setMessages(next);
-    AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(next)).catch(() => {});
-  }
-
-  function queueOrCommitReactionWrites(writes: ReactionWrite[]) {
-    if (!writes.length) return;
-    if (!hydrationComplete.current) {
-      pendingReactionWrites.current.push(...writes);
-      return;
-    }
-    commitReactionWrites(writes);
-  }
-
   useEffect(() => {
     const unsub = onNewMessage((msg, delivery: MessageDelivery = "live") => {
-      const clientId = msg.localId ?? msg.clientId;
-      const isOwnEcho = Boolean(clientId && sentLocalIds.current.has(clientId));
-      if (isOwnEcho && clientId) {
-        sentLocalIds.current.delete(clientId);
-        serverIdsByLocalId.current.set(clientId, msg.id);
-      }
-      // The sender's copy keeps the localId as `id`. The echo, a later replay,
-      // and a reaction fanout all have to land on that row instead of inserting
-      // a second bubble with the server uuid.
-      if (isOwnEcho || hasServerMessage(messagesRef.current, msg.chatId, msg.id, clientId)) {
+      if (msg.hidden || blockedIdsRef.current.has(msg.senderId)) {
         seenMessageIds.current.add(msg.id);
-        queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
+        return;
+      }
+      if (sentLocalIds.current.has(msg.localId ?? "")) {
+        sentLocalIds.current.delete(msg.localId!);
         return;
       }
       // If storage hydration hasn't finished yet, buffer the message so that
       // the upcoming setMessages(loadedSnapshot) call cannot silently overwrite
       // it. The buffer is drained synchronously at the end of loadData().
       if (!hydrationComplete.current) {
-        if (msg.reactions && seenMessageIds.current.has(msg.id)) {
-          queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
-          return;
-        }
         preHydrationBuffer.current.push({ msg, delivery });
         return;
       }
       // Atomically mark this server ID as seen. If it was already in the set
       // (e.g. both socket auto-reconnect and missed_messages replay delivered it
       // before the next render), bail out immediately so neither setMessages nor
-      // setChats run a second time. A replay that includes reactions still applies them.
-      if (seenMessageIds.current.has(msg.id)) {
-        queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
-        return;
-      }
+      // setChats run a second time.
+      if (seenMessageIds.current.has(msg.id)) return;
       seenMessageIds.current.add(msg.id);
       const chatId = msg.chatId;
-      const newMsg: Message = inboundMessageFromServer(msg);
-      const { preview, timestamp } = inboundPreview(msg, newMsg);
+      const newMsg: Message = localMessageFromServer(msg);
+      const preview = messagePreviewText(newMsg);
       setMessages((prev) => {
         const existing = prev[chatId] || [];
-        if (existing.some((m) => m.id === msg.id)) return prev;
+        if (hasServerMessage(existing, msg)) return prev;
         const updated = { ...prev, [chatId]: [...existing, newMsg] };
         AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
         return updated;
@@ -813,7 +799,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           chatId,
           senderId: msg.senderId,
           senderName: msg.senderName,
-          text: preview,
+          text: preview || msg.text,
         });
 
         if (!missedNotificationFlushScheduled.current) {
@@ -837,7 +823,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             chatId,
             senderId: msg.senderId,
             senderName: msg.senderName,
-            text: preview,
+            text: preview || msg.text,
           }, chat);
           if (request) {
             scheduleLocalNotification(request.title, request.body, request.sound).catch(() => {});
@@ -856,10 +842,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             type: "direct",
             name: msg.senderName || "Unknown",
             participantIds: [msg.senderId],
-            createdAt: timestamp,
+            createdAt: newMsg.timestamp,
             unreadCount: shouldCount ? 1 : 0,
             lastMessage: preview,
-            lastMessageTime: timestamp,
+            lastMessageTime: newMsg.timestamp,
             isServerChat: true,
           };
           const updated = [placeholder, ...prev];
@@ -871,7 +857,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             ? {
                 ...c,
                 lastMessage: preview,
-                lastMessageTime: timestamp,
+                lastMessageTime: newMsg.timestamp,
                 unreadCount: shouldCount ? (c.unreadCount || 0) + 1 : (c.unreadCount || 0),
               }
             : c
@@ -882,41 +868,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     });
     return unsub;
   }, [onNewMessage]);
-
-  useEffect(() => {
-    const unsub = onMessageReaction((event: MessageReactionEvent) => {
-      queueOrCommitReactionWrites([{
-        kind: "snapshot",
-        chatId: event.chatId,
-        messageId: event.messageId,
-        clientId: event.clientId,
-        reactions: event.reactions,
-      }]);
-    });
-    return unsub;
-  }, [onMessageReaction]);
-
-  useEffect(() => {
-    refreshServerReactionsRef.current = (chatId: string) => {
-      const chat = chatsRef.current.find((item) => item.id === chatId);
-      if (!chat?.isServerChat) return;
-      void fetchMessages(chatId).then((remote) => {
-        if (activeChatIdRef.current !== chatId || remote.length === 0) return;
-        const writes: ReactionWrite[] = [];
-        for (const msg of remote) {
-          if (!msg.reactions) continue;
-          writes.push({
-            kind: "snapshot",
-            chatId,
-            messageId: msg.id,
-            clientId: msg.clientId ?? msg.localId,
-            reactions: msg.reactions,
-          });
-        }
-        commitReactionWrites(writes);
-      }).catch(() => {});
-    };
-  }, [fetchMessages]);
 
   // Surface parental contact-approval blocks: a message the server refused to
   // deliver is removed from local state (it was added optimistically) and the
@@ -1222,16 +1173,12 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const bufferedForChats: ServerMessage[] = [];
       const bufferedMissedNotifications: NotificationMessage[] = [];
       for (const { msg, delivery } of buffered) {
-        const clientId = msg.localId ?? msg.clientId;
-        if (seenMessageIds.current.has(msg.id) || hasServerMessage(finalMsgs, msg.chatId, msg.id, clientId)) {
-          seenMessageIds.current.add(msg.id);
-          finalMsgs = applyReactionWrites(finalMsgs, reactionWritesForKnownMessage(msg));
-          continue;
-        }
+        if (seenMessageIds.current.has(msg.id)) continue;
         seenMessageIds.current.add(msg.id);
         const chatId = msg.chatId;
         const existing = finalMsgs[chatId] || [];
-        const newMsg: Message = inboundMessageFromServer(msg);
+        if (hasServerMessage(existing, msg)) continue;
+        const newMsg: Message = localMessageFromServer(msg);
         finalMsgs = { ...finalMsgs, [chatId]: [...existing, newMsg] };
         bufferedForChats.push(msg);
         if (delivery === "missed") {
@@ -1239,7 +1186,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             chatId,
             senderId: msg.senderId,
             senderName: msg.senderName,
-            text: inboundPreview(msg, newMsg).preview,
+            text: messagePreviewText(newMsg) || msg.text,
           });
         }
       }
@@ -1269,8 +1216,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             const isActiveChat = activeChatIdRef.current === chatId;
             const shouldCount = !isOwnMessage && !isActiveChat;
             const chat = updated.find((c) => c.id === chatId);
-            const incoming = inboundMessageFromServer(msg);
-            const { preview, timestamp } = inboundPreview(msg, incoming);
+            const preview = messagePreviewText(localMessageFromServer(msg));
+            const timestamp = localMessageFromServer(msg).timestamp;
             if (!chat) {
               const placeholder: Chat = {
                 id: chatId,
@@ -1302,10 +1249,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      // Reactions and send-echo id links that arrived during hydration.
-      finalMsgs = applyReactionWrites(finalMsgs, pendingReactionWrites.current.splice(0));
-      messagesRef.current = finalMsgs;
-
       // 5. Open the gate — from now on the handler processes messages directly.
       hydrationComplete.current = true;
     } catch (e) {
@@ -1316,22 +1259,14 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       // them through the normal handler path (seenMessageIds + state updates).
       const bufferedOnError = preHydrationBuffer.current.splice(0);
       for (const { msg } of bufferedOnError) {
-        const clientId = msg.localId ?? msg.clientId;
-        if (seenMessageIds.current.has(msg.id)) {
-          queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
-          continue;
-        }
+        if (seenMessageIds.current.has(msg.id)) continue;
         seenMessageIds.current.add(msg.id);
         const chatId = msg.chatId;
-        const newMsg: Message = inboundMessageFromServer(msg);
-        const { preview, timestamp } = inboundPreview(msg, newMsg);
-        if (hasServerMessage(messagesRef.current, chatId, msg.id, clientId)) {
-          queueOrCommitReactionWrites(reactionWritesForKnownMessage(msg));
-          continue;
-        }
+        const newMsg: Message = localMessageFromServer(msg);
+        const preview = messagePreviewText(newMsg);
         setMessages((prev) => {
           const existing = prev[chatId] || [];
-          if (existing.some((m) => m.id === msg.id)) return prev;
+          if (hasServerMessage(existing, msg)) return prev;
           const updated = { ...prev, [chatId]: [...existing, newMsg] };
           AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
           return updated;
@@ -1347,10 +1282,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               type: "direct",
               name: msg.senderName || "Unknown",
               participantIds: [msg.senderId],
-              createdAt: timestamp,
+              createdAt: newMsg.timestamp,
               unreadCount: shouldCount ? 1 : 0,
               lastMessage: preview,
-              lastMessageTime: timestamp,
+              lastMessageTime: newMsg.timestamp,
               isServerChat: true,
             };
             const updated = [placeholder, ...prev];
@@ -1362,7 +1297,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               ? {
                   ...c,
                   lastMessage: preview,
-                  lastMessageTime: timestamp,
+                  lastMessageTime: newMsg.timestamp,
                   unreadCount: shouldCount ? (c.unreadCount || 0) + 1 : (c.unreadCount || 0),
                 }
               : c
@@ -1371,7 +1306,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           return updated;
         });
       }
-      commitReactionWrites(pendingReactionWrites.current.splice(0));
     }
   }
 
@@ -1381,7 +1315,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function saveMessages(updated: Record<string, Message[]>) {
-    messagesRef.current = updated;
     setMessages(updated);
     await AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated));
   }
@@ -1420,8 +1353,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const getChatMessages = useCallback(
-    (chatId: string) => messages[chatId] || [],
-    [messages]
+    (chatId: string) => (messages[chatId] || []).filter((message) => !message.deleted && !blockedIds.has(message.senderId)),
+    [messages, blockedIds]
   );
 
   const replaceChatMessages = useCallback(async (chatId: string, msgs: Message[]) => {
@@ -1447,7 +1380,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const getDecryptedMessages = useCallback(
     (chatId: string): Message[] => {
       const chat = chats.find((c) => c.id === chatId);
-      const msgs = messages[chatId] || [];
+      const msgs = (messages[chatId] || []).filter((message) => !message.deleted && !blockedIds.has(message.senderId));
       if (!chat?.isEncrypted || !chat.encryptionKey) return msgs;
       return msgs.map((m) => ({
         ...m,
@@ -1457,7 +1390,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           : undefined,
       }));
     },
-    [chats, messages]
+    [chats, messages, blockedIds]
   );
 
   const getBroadcastsForGroup = useCallback(
@@ -1866,7 +1799,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const localImage = image ? imageForLocalCache(image) : undefined;
       const msg: Message = {
         id,
-        localId: id,
         chatId,
         text: storedText,
         senderId: myId,
@@ -1891,26 +1823,13 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         const result = await sendServerMessage(chatId, serverUserId, finalText, id, serverMedia);
         if (result && result.ok === false && !result.retryable) {
           sentLocalIds.current.delete(id);
-          if (!result.suppressed) {
-            if (result.code === "auth") {
-              Alert.alert("Session needs recovery", result.error, [
-                { text: "Cancel", style: "cancel" },
-                { text: "Recover", onPress: () => router.push("/onboarding?recover=1" as never) },
-              ]);
-            } else {
-              Alert.alert("Message not delivered", result.error);
-            }
-          }
+          if (!result.suppressed) Alert.alert("Message not delivered", result.error);
           return;
         }
       }
 
-      const linkedServerId = serverIdsByLocalId.current.get(id);
-      if (linkedServerId) msg.serverMessageId = linkedServerId;
-
-      const base = messagesRef.current;
-      const chatMessages = base[chatId] || [];
-      const updatedMessages = { ...base, [chatId]: [...chatMessages.filter((m) => m.id !== id), msg] };
+      const chatMessages = messages[chatId] || [];
+      const updatedMessages = { ...messages, [chatId]: [...chatMessages, msg] };
       await saveMessages(updatedMessages);
 
       const previewText = chat?.isEncrypted
@@ -1929,66 +1848,49 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       }
 
     },
-    [chats, messages, myId, contacts, profile.primaryLanguage, translateMessage, sendServerMessage, serverUserId]
+    [chats, messages, myId, contacts, profile.primaryLanguage, translateMessage, sendServerMessage, serverUserId, saveMessages, saveChats]
   );
 
   const syncServerChat = useCallback(async (chatId: string) => {
+    if (!fetchMessages) return;
     const rows = await fetchMessages(chatId);
     if (!rows.length) return;
-    // Commit against messagesRef, same as reaction writes. A functional setMessages
-    // would race the history reaction refresh and drop either photos or reactions.
-    const prev = messagesRef.current;
-    const existing = prev[chatId] ?? [];
-    let nextList = existing;
-    const additions: Message[] = [];
-    let changed = false;
-    for (const row of rows) {
-      const clientId = row.localId ?? row.clientId;
-      const incoming = inboundMessageFromServer(row);
-      const matchIndex = nextList.findIndex((message) =>
-        message.id === row.id
-        || message.serverMessageId === row.id
-        || (!!clientId && (message.id === clientId || message.localId === clientId))
-      );
-      const additionMatch = additions.some((message) =>
-        message.id === row.id
-        || (!!clientId && (message.id === clientId || message.localId === clientId))
-      );
-      seenMessageIds.current.add(row.id);
-      if (matchIndex >= 0) {
-        const current = nextList[matchIndex];
-        if (!current.imageAttachment && incoming.imageAttachment) {
-          if (nextList === existing) nextList = existing.slice();
-          nextList[matchIndex] = { ...current, imageAttachment: incoming.imageAttachment };
-          changed = true;
+    setMessages((prev) => {
+      const existing = prev[chatId] ?? [];
+      const additions: Message[] = [];
+      for (const row of rows) {
+        if (row.hidden || blockedIdsRef.current.has(row.senderId)) {
+          seenMessageIds.current.add(row.id);
+          continue;
         }
-        continue;
+        if (hasServerMessage(existing, row) || hasServerMessage(additions, row)) {
+          seenMessageIds.current.add(row.id);
+          continue;
+        }
+        seenMessageIds.current.add(row.id);
+        additions.push(localMessageFromServer(row));
       }
-      if (additionMatch) continue;
-      additions.push(incoming);
-    }
-    if (!additions.length && !changed) return;
-    const merged = additions.length
-      ? [...nextList, ...additions].sort((a, b) => a.timestamp - b.timestamp)
-      : nextList;
-    const updated = { ...prev, [chatId]: merged };
-    messagesRef.current = updated;
-    setMessages(updated);
-    AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
-    const newest = merged[merged.length - 1];
-    if (!newest) return;
-    setChats((prevChats) => {
-      const chatsNext = prevChats.map((chat) => {
-        if (chat.id !== chatId) return chat;
-        if ((chat.lastMessageTime ?? 0) >= newest.timestamp) return chat;
-        return {
-          ...chat,
-          lastMessage: messagePreviewText(newest),
-          lastMessageTime: newest.timestamp,
-        };
-      });
-      AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(chatsNext)).catch(() => {});
-      return chatsNext;
+      if (!additions.length) return prev;
+      const merged = [...existing, ...additions].sort((a, b) => a.timestamp - b.timestamp);
+      const updated = { ...prev, [chatId]: merged };
+      AsyncStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(updated)).catch(() => {});
+      const newest = merged[merged.length - 1];
+      if (newest) {
+        setChats((prevChats) => {
+          const next = prevChats.map((chat) => {
+            if (chat.id !== chatId) return chat;
+            if ((chat.lastMessageTime ?? 0) >= newest.timestamp) return chat;
+            return {
+              ...chat,
+              lastMessage: messagePreviewText(newest),
+              lastMessageTime: newest.timestamp,
+            };
+          });
+          AsyncStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(next)).catch(() => {});
+          return next;
+        });
+      }
+      return updated;
     });
   }, [fetchMessages]);
 
@@ -2255,36 +2157,21 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
   const addReaction = useCallback(
     async (chatId: string, messageId: string, emoji: string) => {
-      const chatMessages = messagesRef.current[chatId] || [];
-      const target = chatMessages.find((m) => m.id === messageId);
-      if (!target) return;
-      const postId = reactionPostId(
-        {
-          id: target.id,
-          serverMessageId: target.serverMessageId ?? serverIdsByLocalId.current.get(target.id),
-        },
-        messageId,
-      );
-      const next = {
-        ...messagesRef.current,
-        [chatId]: chatMessages.map((m) =>
-          m.id === messageId ? { ...m, reactions: toggleReaction(m.reactions, myId, emoji) } : m
-        ),
-      };
-      await saveMessages(next);
-      const chat = chatsRef.current.find((item) => item.id === chatId);
-      if (!chat?.isServerChat) return;
-      const result = await postMessageReaction(chatId, postId, emoji);
-      if (!result?.reactions) return;
-      queueOrCommitReactionWrites([{
-        kind: "snapshot",
-        chatId: result.chatId || chatId,
-        messageId: result.messageId || postId,
-        clientId: result.clientId,
-        reactions: result.reactions,
-      }]);
+      const chatMessages = messages[chatId] || [];
+      const updated = chatMessages.map((m) => {
+        if (m.id !== messageId) return m;
+        const reactions = { ...(m.reactions || {}) };
+        if (!reactions[emoji]) reactions[emoji] = [];
+        if (reactions[emoji].includes(myId)) {
+          reactions[emoji] = reactions[emoji].filter((id) => id !== myId);
+        } else {
+          reactions[emoji] = [...reactions[emoji], myId];
+        }
+        return { ...m, reactions };
+      });
+      await saveMessages({ ...messages, [chatId]: updated });
     },
-    [myId, postMessageReaction]
+    [messages, myId]
   );
 
   const editMessage = useCallback(
@@ -2506,7 +2393,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     () => ({
       myId,
       contacts,
-      chats,
+      chats: chats.filter((chat) => !directChatHiddenByBlock(chat.type, chat.participantIds, myId, blockedIds)),
       messages,
       checkInGroups,
       broadcasts,
@@ -2553,11 +2440,17 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       getDecryptedMessages,
       searchMessages,
       generateChatPdfHtml,
+      blockedUserIds: [...blockedIds],
+      rememberBlockedUser,
+      forgetBlockedUser,
     }),
     [
       contacts,
       chats,
       messages,
+      blockedIds,
+      rememberBlockedUser,
+      forgetBlockedUser,
       checkInGroups,
       broadcasts,
       sortMode,

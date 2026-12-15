@@ -1,15 +1,10 @@
 import { Router } from "express";
-import Anthropic from "@anthropic-ai/sdk";
 import { getAuthUserId } from "../lib/auth";
+import { anthropicClient, chatExportAiAllowed } from "../lib/ai-gate";
 import { query } from "../lib/db";
 import { logger } from "../lib/logger";
 
 const router = Router();
-
-const anthropic = new Anthropic({
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"] ?? "placeholder",
-});
 
 type ExportMessage = {
   senderName?: string;
@@ -47,7 +42,14 @@ async function canCreateAppendix(userId: string): Promise<boolean> {
 }
 
 router.post("/chat-export-summary", async (req, res) => {
-  const userId = getAuthUserId(req);
+  // The chat file itself is GET /chats/:id/export. This route is only the
+  // optional appendix. The beta default is off, and a missing key does not call out.
+  if (!chatExportAiAllowed()) {
+    res.json({ appendix: null, sourceTruncated: false });
+    return;
+  }
+
+  const userId = await getAuthUserId(req);
   if (!userId) {
     res.status(401).json({ error: "Invalid or missing auth token" });
     return;
@@ -102,13 +104,14 @@ ${transcript.trim()}
 Do not invent facts, infer intent, give legal advice, or make claims of authenticity or completeness. ${requestedOutput}`;
 
   try {
+    const anthropic = anthropicClient();
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 8192,
       messages: [{ role: "user", content: prompt }],
     });
     const block = response.content[0];
-    const appendix = block.type === "text" ? block.text.trim().slice(0, MAX_APPENDIX_CHARS) : "";
+    const appendix = block?.type === "text" ? (block.text ?? "").trim().slice(0, MAX_APPENDIX_CHARS) : "";
     if (!appendix) {
       res.status(502).json({ error: "The AI service did not return an appendix" });
       return;

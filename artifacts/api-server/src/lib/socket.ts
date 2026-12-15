@@ -1,8 +1,11 @@
 import { Server as HttpServer } from "http";
 import { Server as SocketServer, Socket } from "socket.io";
 import { query, queryOne } from "./db";
-import { sendExpoPush } from "./push";
-import { verifyToken } from "./auth";
+import { messagePushData, sendExpoPush } from "./push";
+import { userStillExists, verifyToken } from "./auth";
+import { ACCOUNT_FROZEN, ACCOUNT_FROZEN_MESSAGE, frozenMessagingBlock, isFrozenChild, loadFreezeSubject } from "./child-accounts";
+import { USER_AWAY_EVENT, accountIsOnline, readSocketPresence } from "./presence-push";
+import { fanoutEvent, fanoutMessage, pushTokensForChat, startRealtimeBus } from "./realtime-bus";
 import {
   checkDirectContactAllowed,
   checkGroupContactsAllowed,
@@ -10,7 +13,18 @@ import {
   requestApprovalAndNotifyParents,
 } from "./approvals";
 import { shouldNotifyForSeverity } from "./content-alert-preferences";
-import Anthropic from "@anthropic-ai/sdk";
+import {
+  MAX_MESSAGE_REQUEST_BYTES,
+  mediaJsonParam,
+  messagePreview,
+  prepareOutgoingMessage,
+  serializedMessageFromRow,
+  type MessageMedia,
+} from "./message-content";
+import { deliverSubProfileMessage, noteHumanCiphertext, notifyChatAgents, rejectAgentMemberSend } from "./agent-delivery";
+import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "./blocks";
+import { accountDisabledReason, isUserBanned } from "./moderation";
+import { anthropicClient, childContentAiAllowed } from "./ai-gate";
 
 let ioInstance: SocketServer | null = null;
 
@@ -18,11 +32,6 @@ let ioInstance: SocketServer | null = null;
 export function getIO(): SocketServer | null {
   return ioInstance;
 }
-
-const anthropic = new Anthropic({
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"],
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-});
 
 const CONTENT_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -87,6 +96,8 @@ export async function checkContentForChild(
 ): Promise<void> {
   try {
     if (!text || text.length < 3) return;
+    // Beta default and a missing key both stop here. No other provider is tried.
+    if (!childContentAiAllowed()) return;
 
     // Find all child members of this chat (including sender if they're a child)
     const childMembers = await query<{ userId: string }>(
@@ -99,6 +110,14 @@ export async function checkContentForChild(
 
     if (childMembers.length === 0) return;
 
+    // A CSAM report retains the bytes in the database only. Do not send that
+    // text to Anthropic, even if this check was already in flight.
+    const csamReport = await queryOne<{ id: string }>(
+      `SELECT id FROM content_reports WHERE message_id = $1 AND reason = 'csam' LIMIT 1`,
+      [messageId],
+    );
+    if (csamReport) return;
+
     const prompt = `You are a child-safety content moderation system. Analyze the following message for content inappropriate for minors (under 18). Look for: sexual content, violence, drug/alcohol references, bullying, grooming, hate speech, or other harmful content.
 
 Message: "${text}"
@@ -106,13 +125,15 @@ Message: "${text}"
 Respond with JSON only (no markdown): { "flagged": true/false, "severity": "low"|"medium"|"high", "reason": "brief explanation or null" }
 Only flag if genuinely concerning. Normal conversation should not be flagged.`;
 
+    const anthropic = anthropicClient();
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 150,
       messages: [{ role: "user", content: prompt }],
     });
 
-    const raw = response.content[0].type === "text" ? response.content[0].text.trim() : "";
+    const block = response.content[0];
+    const raw = block?.type === "text" ? (block.text ?? "").trim() : "";
     const parsed = JSON.parse(raw) as { flagged: boolean; severity: string; reason: string | null };
 
     if (!parsed.flagged) return;
@@ -181,6 +202,8 @@ export type ServerMessage = {
   text: string;
   type: string;
   createdAt: number;
+  localId?: string;
+  media?: MessageMedia;
 };
 
 const onlineUsers = new Map<string, string>();
@@ -315,9 +338,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
     path: "/api/socket.io",
     cors: { origin: "*", methods: ["GET", "POST"] },
     transports: ["websocket", "polling"],
+    // Default is 1 MiB, which drops an inline image before message:send runs.
+    maxHttpBufferSize: MAX_MESSAGE_REQUEST_BYTES,
   });
 
   ioInstance = io;
+  startRealtimeBus(io);
 
   io.on("connection", (socket: Socket) => {
     let currentUserId: string | null = null;
@@ -330,7 +356,18 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
       // Identity must be proven by the signed token from the socket handshake —
       // a client cannot join as an arbitrary user id.
       const tokenUserId = verifyToken(socket.handshake.auth?.["token"] as string | undefined);
-      if (!tokenUserId || tokenUserId !== userId) {
+      // The HMAC still verifies after the account row is deleted.
+      const accountLive = tokenUserId ? await userStillExists(tokenUserId).catch(() => false) : false;
+      if (tokenUserId && tokenUserId === userId && accountLive) {
+        const subject = await loadFreezeSubject(tokenUserId).catch(() => null);
+        if (isFrozenChild(subject)) {
+          currentUserId = null;
+          socket.emit("error", { message: ACCOUNT_FROZEN_MESSAGE, code: ACCOUNT_FROZEN });
+          socket.disconnect(true);
+          return;
+        }
+      }
+      if (!tokenUserId || tokenUserId !== userId || !accountLive) {
         // A connection that was previously joined must not retain its old
         // identity after a forged re-join attempt.
         currentUserId = null;
@@ -338,7 +375,24 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         return;
       }
 
+      if (await accountDisabledReason(userId)) {
+        currentUserId = null;
+        socket.emit("error", { message: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+        socket.disconnect(true);
+        return;
+      }
+      if (await isUserBanned(userId)) {
+        currentUserId = null;
+        socket.emit("error", { message: "This account is suspended." });
+        socket.disconnect(true);
+        return;
+      }
+
       currentUserId = userId;
+      const joined = socket.data as { userId?: string; presence?: "active" | "away" };
+      joined.userId = userId;
+      // user:join is the foreground signal (connect, and AppState "active").
+      joined.presence = "active";
       onlineUsers.set(userId, socket.id);
 
       await query(
@@ -388,34 +442,48 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
             id: string;
             chat_id: string;
             sender_id: string;
+            client_id: string | null;
             sender_name: string;
             text: string;
             type: string;
-            created_at: number;
+            media: unknown;
+            reactions: unknown;
+            created_at: string | number;
+            chat_type: string;
+            viewer_blocked: boolean;
           }>(
-            `SELECT m.id, m.chat_id, m.sender_id,
+            `SELECT m.id, m.chat_id, m.sender_id, m.client_id,
                     u.display_name AS sender_name,
-                    m.text, m.type, m.created_at
+                    m.text, m.type, m.media, m.reactions, m.created_at,
+                    c.type AS chat_type,
+                    EXISTS (
+                      SELECT 1 FROM user_blocks b
+                       WHERE b.blocker_id = $1 AND b.blocked_id = m.sender_id
+                    ) AS viewer_blocked
              FROM vm_messages m
              JOIN vm_users u ON u.id = m.sender_id
-             WHERE m.created_at > $1
+             JOIN vm_chats c ON c.id = m.chat_id
+             WHERE m.created_at > $${chatIds.length + 2}
+               AND m.deleted_at IS NULL
                AND m.chat_id IN (${placeholders})
              ORDER BY m.created_at ASC`,
-            [since, ...chatIds]
+            [userId, ...chatIds, since]
           );
 
-          if (missed.length > 0) {
-            socket.emit("missed_messages", {
-              messages: missed.map((m) => ({
-                id: m.id,
-                chatId: m.chat_id,
-                senderId: m.sender_id,
-                senderName: m.sender_name,
-                text: m.text,
-                type: m.type,
-                createdAt: m.created_at,
-              })),
+          const visible = missed.flatMap((m) => {
+            if (m.viewer_blocked && m.chat_type === "direct") return [];
+            const hidden = m.viewer_blocked && m.chat_type === "group";
+            const message = serializedMessageFromRow(m, {
+              senderId: m.sender_id,
+              senderName: m.sender_name,
+              localId: m.client_id,
             });
+            if (!hidden) return [message];
+            return [{ ...message, text: "", media: undefined, hidden: true as const }];
+          });
+
+          if (visible.length > 0) {
+            socket.emit("missed_messages", { messages: visible });
           }
         } catch (err) {
           console.error("[socket] missed_messages query error:", err);
@@ -502,23 +570,7 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         }
         acknowledge?.({ ok: true, broadcast });
         if (duplicate) return;
-        const members = await query<{ user_id: string }>(
-          `SELECT user_id FROM vm_checkin_group_members WHERE group_id = $1`,
-          [payload.groupId],
-        );
-        for (const member of members) {
-          const visible = member.user_id === currentUserId
-            ? broadcast
-            : (() => {
-              const { progress: _progress, ...withoutProgress } = broadcast;
-              return { ...withoutProgress, replies: {} };
-            })();
-          io.to(`user:${member.user_id}`).emit("checkin:new", visible);
-        }
-        io.to(`user:${currentUserId}`).emit("checkin:progress", {
-          broadcastId: broadcast.id,
-          ...(await checkinProgress(broadcast.id)),
-        });
+        await emitCheckinBroadcastCreated(broadcast.id);
       } catch {
         acknowledge?.({ ok: false, error: "Failed to send check-in broadcast" });
         socket.emit("error", { message: "Failed to send check-in broadcast" });
@@ -633,17 +685,71 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
 
     socket.on("message:send", async (payload: {
       chatId: string;
-      senderId: string;
-      text: string;
+      text?: string;
       type?: string;
       localId?: string;
-    }) => {
+      media?: unknown;
+      asProfileId?: string;
+    }, acknowledge?: (result: { ok: true; message: ServerMessage } | { ok: false; error: string; status?: string }) => void) => {
       try {
-        const { chatId, senderId, text, type = "text", localId } = payload;
+        const { chatId, text, type = "text", localId, media, asProfileId } = payload;
+        const senderId = currentUserId;
 
-        // senderId must match the authenticated identity of this connection
-        if (!currentUserId || senderId !== currentUserId) {
+        // Sender identity is derived exclusively from the verified handshake
+        // token. Any legacy senderId field is intentionally ignored.
+        if (!senderId) {
+          acknowledge?.({ ok: false, error: "Not authenticated as this sender", status: "auth" });
           socket.emit("error", { message: "Not authenticated as this sender" });
+          return;
+        }
+        if (await accountDisabledReason(senderId)) {
+          acknowledge?.({ ok: false, error: "This account is disabled.", status: "ACCOUNT_FROZEN" });
+          socket.emit("error", { message: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+          socket.disconnect(true);
+          return;
+        }
+        if (await isUserBanned(senderId)) {
+          acknowledge?.({ ok: false, error: "This account is suspended.", status: "suspended" });
+          socket.emit("error", { message: "This account is suspended." });
+          socket.disconnect(true);
+          return;
+        }
+        if (typeof asProfileId === "string" && asProfileId.length > 0) {
+          const sent = await deliverSubProfileMessage({
+            profileId: asProfileId,
+            actorUserId: senderId,
+            chatId,
+            clientId: localId,
+            text,
+            type,
+            media,
+            mode: "owner_send_as",
+          });
+          if (!sent.ok) {
+            acknowledge?.({ ok: false, error: sent.error, status: sent.code });
+            return;
+          }
+          acknowledge?.({ ok: true, message: sent.message });
+          return;
+        }
+        const agentGate = await rejectAgentMemberSend(senderId);
+        if (!agentGate.ok) {
+          acknowledge?.({ ok: false, error: agentGate.error, status: agentGate.code });
+          return;
+        }
+        const freeze = await frozenMessagingBlock(chatId, senderId);
+        if (freeze) {
+          acknowledge?.({ ok: false, error: freeze.error, status: freeze.code });
+          socket.emit("error", { message: freeze.error, code: freeze.code });
+          return;
+        }
+        const prepared = prepareOutgoingMessage({ text, type, media });
+        if (!prepared.ok) {
+          acknowledge?.({ ok: false, error: prepared.error, status: "invalid" });
+          return;
+        }
+        if (typeof localId !== "string" || localId.length < 1 || localId.length > 200) {
+          acknowledge?.({ ok: false, error: "Invalid client operation id", status: "invalid" });
           return;
         }
 
@@ -651,7 +757,11 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
           `SELECT user_id FROM vm_chat_members WHERE chat_id = $1 AND user_id = $2`,
           [chatId, senderId]
         );
-        if (!isMember) { socket.emit("error", { message: "Not a member of this chat" }); return; }
+        if (!isMember) {
+          acknowledge?.({ ok: false, error: "Not a member of this chat", status: "not_member" });
+          socket.emit("error", { message: "Not a member of this chat" });
+          return;
+        }
 
         // Contact-approval enforcement for direct chats involving a child:
         // block sends between a child and a contact that isn't parent-approved.
@@ -659,6 +769,10 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
           `SELECT type FROM vm_chats WHERE id = $1`,
           [chatId]
         );
+        if (!chatInfo) {
+          acknowledge?.({ ok: false, error: "Chat not found", status: "not_member" });
+          return;
+        }
         if (chatInfo?.type === "direct") {
           const otherMember = await queryOne<{ user_id: string }>(
             `SELECT user_id FROM vm_chat_members WHERE chat_id = $1 AND user_id != $2 LIMIT 1`,
@@ -670,11 +784,15 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
               // Auto-create pending approval request(s) and notify parents,
               // same as the chat-creation path (no-op for blocked pairs).
               if (check.status === "pending") {
-                void requestApprovalAndNotifyParents(check.unapprovedPairs);
+                void requestApprovalAndNotifyParents(check.unapprovedPairs).catch(() => {});
               }
+              acknowledge?.({ ok: false, error: check.status === "blocked"
+                ? "This contact has been blocked by a parent."
+                : "Waiting for parent approval before you can chat with this contact.", status: check.status });
               socket.emit("message:blocked", {
                 chatId,
                 localId,
+                senderId,
                 status: check.status,
                 message:
                   check.status === "blocked"
@@ -690,9 +808,11 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
             [chatId]
           );
           if (groupMembers.length > MAX_GROUP_MEMBERS) {
+            acknowledge?.({ ok: false, error: `This group has more than ${MAX_GROUP_MEMBERS} members and can't send messages.`, status: "group_limit" });
             socket.emit("message:blocked", {
               chatId,
               localId,
+              senderId,
               status: "group_limit",
               message: `This group has more than ${MAX_GROUP_MEMBERS} members and can't send messages.`,
             });
@@ -704,10 +824,14 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
             // group was created, and protect groups created before enforcement.
             // The notifier ignores blocked pairs, but can still request other
             // pending approvals when a group also includes a blocked contact.
-            void requestApprovalAndNotifyParents(check.unapprovedPairs);
+            void requestApprovalAndNotifyParents(check.unapprovedPairs).catch(() => {});
+            acknowledge?.({ ok: false, error: check.status === "blocked"
+              ? "This group includes a contact who has been blocked by a parent."
+              : "Waiting for parent approval before messages can be sent in this group.", status: check.status });
             socket.emit("message:blocked", {
               chatId,
               localId,
+            senderId,
               status: check.status,
               message:
                 check.status === "blocked"
@@ -718,58 +842,103 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
           }
         }
 
+        if (chatInfo?.type === "direct") {
+          const otherMember = await queryOne<{ user_id: string }>(
+            `SELECT user_id FROM vm_chat_members WHERE chat_id = $1 AND user_id != $2 LIMIT 1`,
+            [chatId, senderId],
+          );
+          if (otherMember && await eitherUserBlocked(senderId, otherMember.user_id)) {
+            const refusal = {
+              chatId,
+              localId,
+              status: "user_block" as const,
+              message: CANT_MESSAGE_THIS_USER,
+            };
+            acknowledge?.({ ok: false, status: "user_block", error: CANT_MESSAGE_THIS_USER });
+            socket.emit("error", { message: CANT_MESSAGE_THIS_USER });
+            socket.emit("message:blocked", refusal);
+            return;
+          }
+        }
+
         const sender = await queryOne<{ display_name: string; avatar: string }>(
           `SELECT display_name, avatar FROM vm_users WHERE id = $1`,
           [senderId]
         );
 
         const now = Date.now();
-        const msg = await queryOne<{ id: string }>(
-          `INSERT INTO vm_messages (chat_id, sender_id, text, type, created_at)
-           VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-          [chatId, senderId, text, type, now]
+        const { text: messageText, type: messageType, media: messageMedia } = prepared.message;
+        const inserted = await queryOne<{ id: string; chat_id: string; text: string; type: string; media: unknown; created_at: string | number }>(
+          `INSERT INTO vm_messages (chat_id, sender_id, client_id, text, type, media, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+           ON CONFLICT (sender_id, client_id) WHERE client_id IS NOT NULL DO NOTHING
+           RETURNING id, chat_id, text, type, media, created_at`,
+          [chatId, senderId, localId, messageText, messageType, mediaJsonParam(messageMedia), now]
         );
+        const msg = inserted ?? (localId
+          ? await queryOne<{ id: string; chat_id: string; text: string; type: string; media: unknown; created_at: string | number }>(
+            `SELECT id, chat_id, text, type, media, created_at
+               FROM vm_messages WHERE sender_id = $1 AND client_id = $2`,
+            [senderId, localId],
+          )
+          : null);
+        if (!msg) {
+          acknowledge?.({ ok: false, error: "Message could not be persisted", status: "unknown" });
+          return;
+        }
+        if (msg.chat_id !== chatId) {
+          acknowledge?.({ ok: false, error: "Client operation id belongs to another chat", status: "invalid" });
+          return;
+        }
+        const duplicate = !inserted;
 
-        await query(
-          `UPDATE vm_chats SET last_message_at = $1 WHERE id = $2`,
-          [now, chatId]
-        );
-
-        const outgoing: ServerMessage = {
-          id: msg!.id,
-          chatId,
+        const outgoing: ServerMessage = serializedMessageFromRow(msg, {
           senderId,
           senderName: sender?.display_name ?? "Unknown",
-          text,
-          type,
-          createdAt: now,
-        };
+          localId,
+        });
 
-        io.to(`chat:${chatId}`).emit("message:new", { ...outgoing, localId });
+        // Canonical persistence precedes the acknowledgement and event. A
+        // duplicate retry only receives the canonical row and never emits or
+        // pushes a second live notification. Group members who blocked the
+        // sender get message:hidden from fanout instead of message:new.
+        acknowledge?.({ ok: true, message: outgoing });
+        if (duplicate) return;
+        void noteHumanCiphertext(chatId, messageText);
+        try {
+          await query(
+            `UPDATE vm_chats SET last_message_at = $1 WHERE id = $2`,
+            [now, chatId]
+          );
+        } catch { /* message history remains authoritative */ }
+        // Cross-instance fan-out (Autoscale): chat room + every member's user
+        // room on every instance. Never throws. Push payload stays
+        // messagePushData(chatId, messageId); blockers are filtered in
+        // pushTokensForChat.
+        await fanoutMessage(outgoing);
+        void notifyChatAgents(chatId, outgoing, senderId);
 
         // AI content check for child accounts — fire-and-forget, never blocks delivery
-        if (type === "text") {
-          void checkContentForChild(msg!.id, chatId, senderId, text);
+        if (messageType === "text") {
+          void checkContentForChild(msg!.id, chatId, senderId, messageText);
         }
 
-        const offlineMembers = await query<{ id: string; push_token: string | null }>(
-          `SELECT u.id, u.push_token
-           FROM vm_chat_members cm
-           JOIN vm_users u ON u.id = cm.user_id
-           WHERE cm.chat_id = $1 AND cm.user_id != $2 AND u.is_online = false`,
-          [chatId, senderId]
-        );
+        try {
+          const tokens = await pushTokensForChat(chatId, senderId);
 
-        const tokens = offlineMembers
-          .map((m) => m.push_token)
-          .filter((t): t is string => !!t && t.startsWith("ExponentPushToken"));
-
-        if (tokens.length > 0) {
-          const preview = text.length > 80 ? text.slice(0, 80) + "…" : text;
-          await sendExpoPush(tokens, sender?.display_name ?? "New message", preview, "default");
-        }
+          if (tokens.length > 0) {
+            await sendExpoPush(
+              tokens,
+              sender?.display_name ?? "New message",
+              messagePreview(outgoing.text, outgoing.type),
+              "default",
+              messagePushData(chatId, outgoing.id),
+            );
+          }
+        } catch { /* push failure cannot invalidate the committed message */ }
       } catch (err) {
         console.error("message:send error", err);
+        acknowledge?.({ ok: false, error: "Failed to send message" });
         socket.emit("error", { message: "Failed to send message" });
       }
     });
@@ -801,7 +970,7 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
 
           const senderIds = [...new Set(unread.map((m) => m.sender_id))];
           for (const sid of senderIds) {
-            io.to(`user:${sid}`).emit("message:read", {
+            void fanoutEvent([`user:${sid}`], "message:read", {
               chatId,
               readByUserId: userId,
               readAt: now,
@@ -844,15 +1013,71 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
       socket.to(`chat:${payload.chatId}`).emit("typing:update", { ...payload, typing: false });
     });
 
+    // Client contract: emit "user:away" (no payload) when AppState leaves
+    // "active". The socket stays in its rooms. Identity is this connection's
+    // authenticated user, not a user id in the payload. Coming back to the
+    // foreground is the existing "user:join", which sets presence active.
+    // Another foreground socket for the same user keeps vm_users.is_online.
+    socket.on(USER_AWAY_EVENT, async (payload: unknown, ack?: unknown) => {
+      const callback = typeof payload === "function"
+        ? payload as (result: unknown) => void
+        : typeof ack === "function"
+          ? ack as (result: unknown) => void
+          : null;
+      if (!currentUserId) {
+        callback?.({ ok: false, error: "Not joined" });
+        return;
+      }
+      const userId = currentUserId;
+      (socket.data as { presence?: "active" | "away" }).presence = "away";
+      const now = Date.now();
+      try {
+        const peers = await io.in(`user:${userId}`).fetchSockets();
+        const others = peers.filter((peer) => peer.id !== socket.id);
+        const stillForeground = accountIsOnline(others.map((peer) => readSocketPresence(peer.data)));
+        await query(
+          `UPDATE vm_users SET is_online = $1, last_seen = $2 WHERE id = $3`,
+          [stillForeground, now, userId],
+        );
+        if (stillForeground) {
+          const keep = others.find((peer) => readSocketPresence(peer.data) !== "away");
+          if (keep) onlineUsers.set(userId, keep.id);
+        } else {
+          onlineUsers.delete(userId);
+          io.emit("user:offline", { userId, lastSeen: now });
+        }
+        callback?.({ ok: true, isOnline: stillForeground });
+      } catch (err) {
+        console.error("[presence] user:away failed", err);
+        callback?.({ ok: false, error: "Failed to update presence" });
+      }
+    });
+
     socket.on("disconnect", async () => {
       if (currentUserId) {
-        onlineUsers.delete(currentUserId);
+        const userId = currentUserId;
+        // Another device of the same user may still be connected on this
+        // instance. A lookup failure must not clear is_online: we could not
+        // prove this was the last socket. Away sockets do not count as
+        // foreground — once none remain, the account is offline.
+        const remaining = await io.in(`user:${userId}`).fetchSockets().catch((err: unknown) => {
+          console.error("[presence] disconnect lookup failed; leaving is_online unchanged", err);
+          return null;
+        });
+        if (!remaining) return;
+        const others = remaining.filter((peer) => peer.id !== socket.id);
+        if (accountIsOnline(others.map((peer) => readSocketPresence(peer.data)))) {
+          const keep = others.find((peer) => readSocketPresence(peer.data) !== "away");
+          if (keep) onlineUsers.set(userId, keep.id);
+          return;
+        }
+        onlineUsers.delete(userId);
         const now = Date.now();
         await query(
           `UPDATE vm_users SET is_online = false, last_seen = $1 WHERE id = $2`,
-          [now, currentUserId]
+          [now, userId]
         );
-        io.emit("user:offline", { userId: currentUserId, lastSeen: now });
+        io.emit("user:offline", { userId, lastSeen: now });
       }
     });
   });

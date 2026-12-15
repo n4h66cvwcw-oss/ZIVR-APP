@@ -8,52 +8,40 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { AppState, AppStateStatus, Platform } from "react-native";
+import { AppState, AppStateStatus } from "react-native";
 import { io, Socket } from "socket.io-client";
+import {
+  blockUser as postBlock,
+  createReport,
+  fetchBlocks,
+  removeBlock,
+  type BlockedUser,
+  type ReportInput,
+} from "@/utils/safety";
 import {
   buildRecoveredAccountUpdate,
   type RegistrationOptions,
 } from "@/utils/registration";
 import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
-import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
 import {
-  SESSION_INVALID_MESSAGE,
-  pickRehydratedAuthToken,
   resolveServerIdentity,
   serializeServerIdentity,
 } from "@/utils/server-identity";
 import {
   outboxStorageKey,
   removeOutboxEntry,
-  restMessageBody,
-  socketMessagePayload,
   upsertOutboxEntry,
   type MessageOutboxEntry,
   type ServerImageMedia,
 } from "@/utils/message-outbox";
 import { coerceEpochMillis } from "@/utils/message-time";
-import {
-  JOIN_ACK_TIMEOUT_MS,
-  MAX_JOIN_ATTEMPTS,
-  advanceLastSeen,
-  computeJoinSince,
-  emptyDiagnostics,
-  isJoinAuthError,
-  joinPayload,
-  lastCaughtUpStorageKey,
-  lastSeenStorageKey,
-  shouldForceReconnect,
-  type SocketDiagnostics,
-} from "@/utils/socket-session";
 
 export type ServerUser = {
   id: string;
   displayName: string;
   username?: string;
   phone?: string;
-  /** Optional recovery email (vm_users.email); absent for phone-only accounts. */
-  email?: string | null;
   avatar?: string;
   statusMessage?: string;
   preferredLanguage?: string;
@@ -77,21 +65,9 @@ export type ServerMessage = {
   type: string;
   createdAt: number;
   localId?: string;
-  /** Sender localId when a history row includes it. Reaction fanout calls this `clientId`. */
-  clientId?: string;
-  reactions?: Record<string, string[]>;
   media?: ServerImageMedia | null;
-};
-
-/** REST response and `message:reaction` fanout. `reactions` is the full map after the toggle. */
-export type MessageReactionEvent = {
-  messageId: string;
-  clientId?: string;
-  chatId: string;
-  emoji: string;
-  userId: string;
-  action: "added" | "removed";
-  reactions: Record<string, string[]>;
+  /** Group history: the viewer blocked this sender, so the body is withheld. */
+  hidden?: boolean;
 };
 
 export type ServerChat = {
@@ -157,9 +133,12 @@ type MessageHandler = (msg: ServerMessage, delivery: MessageDelivery) => void;
 type MessageBlockedHandler = (data: {
   chatId: string;
   localId?: string;
-  status: "pending" | "blocked" | "group_limit";
+  status: "pending" | "blocked" | "group_limit" | "user_block";
   message: string;
 }) => void;
+
+type MessageHiddenHandler = (data: { chatId: string; messageId: string; senderId: string }) => void;
+type MessageRemovedHandler = (data: { chatId: string; messageId: string }) => void;
 
 type ContactRequestHandler = (data: {
   childId: string;
@@ -183,7 +162,6 @@ export type ContactApprovedHandler = (data: {
 }) => void;
 type TimeOverrideHandler = (data: { childId: string; overrideUntil: number | null }) => void;
 type ReadReceiptHandler = (data: { chatId: string; readByUserId: string; readAt: number }) => void;
-type MessageReactionHandler = (event: MessageReactionEvent) => void;
 type CheckinBroadcastHandler = (broadcast: ServerCheckInBroadcast) => void;
 type CheckinReplyHandler = (reply: ServerCheckInReply) => void;
 type CheckinProgressHandler = (data: { broadcastId: string; total: number; replied: number }) => void;
@@ -226,12 +204,6 @@ interface ServerContextValue {
   replaceRecoveryCode: () => Promise<boolean>;
   registerOnServer: (opts: RegistrationOptions) => Promise<RegistrationResult | null>;
   recoverServerAccount: (recoveryCode: string) => Promise<ServerUser | null>;
-  /** Public, unauthenticated: ask the server to email a recovery code (never returned to the client). */
-  requestRecoveryEmail: (target: { email?: string; phone?: string }) => Promise<RecoveryEmailOutcome>;
-  /** Authenticated: GET /users/:id/email — the signed-in user's recovery email, or null. */
-  fetchRecoveryEmail: () => Promise<string | null>;
-  /** Authenticated: PUT /users/:id/email (PATCH /users/:id fallback) to set/update the recovery email. */
-  updateRecoveryEmail: (email: string) => Promise<boolean>;
   updateServerProfile: (userId: string, updates: {
     displayName?: string;
     username?: string;
@@ -244,6 +216,12 @@ interface ServerContextValue {
   findUsers: (query: string) => Promise<ServerUser[]>;
   getOrCreateDirectChat: (myUserId: string, theirUserId: string) => Promise<DirectChatResult>;
   onMessageBlocked: (handler: MessageBlockedHandler) => () => void;
+  onMessageHidden: (handler: MessageHiddenHandler) => () => void;
+  onMessageRemoved: (handler: MessageRemovedHandler) => () => void;
+  reportContent: (input: ReportInput) => Promise<{ ok: true } | { ok: false; error: string }>;
+  blockUser: (userId: string) => Promise<boolean>;
+  unblockUser: (userId: string) => Promise<boolean>;
+  listBlockedUsers: () => Promise<BlockedUser[] | null>;
   onContactRequest: (handler: ContactRequestHandler) => () => void;
   onContactApproved: (handler: ContactApprovedHandler) => () => void;
   onTimeOverride: (handler: TimeOverrideHandler) => () => void;
@@ -262,14 +240,7 @@ interface ServerContextValue {
     text: string,
     localId?: string,
     media?: ServerImageMedia,
-  ) => Promise<{ ok: true } | { ok: false; error: string; retryable: boolean; suppressed?: boolean; code?: string }>;
-  /**
-   * Toggle a reaction. `messageId` is the server uuid when this phone knows it,
-   * otherwise the local message id (the sender's `localId` / reaction `clientId`).
-   * Body is `{ emoji }` only. Response matches `MessageReactionEvent`.
-   */
-  postMessageReaction: (chatId: string, messageId: string, emoji: string) => Promise<MessageReactionEvent | null>;
-  onMessageReaction: (handler: (event: MessageReactionEvent) => void) => () => void;
+  ) => Promise<{ ok: true } | { ok: false; error: string; retryable: boolean; suppressed?: boolean }>;
   listScheduledMessages: () => Promise<ScheduledMessage[]>;
   createScheduledMessage: (input: { chatId: string; text: string; scheduledFor: number; approvalReminderMinutes?: number | null }) => Promise<ScheduledMessage>;
   updateScheduledMessage: (id: string, input: { text?: string; scheduledFor?: number; approvalReminderMinutes?: number | null }) => Promise<ScheduledMessage>;
@@ -323,17 +294,6 @@ const SECURE_SERVER_IDENTITY_KEY = "@zivr_server_identity";
 // The identity that was active before the last account switch (parent handoff)
 const PREVIOUS_IDENTITY_KEY = "@zivr_previous_identity";
 const PRODUCTION_API = "https://echo-stream.replit.app/api";
-const REGISTRATION_TIMEOUT_MS = 15_000;
-
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REGISTRATION_TIMEOUT_MS);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 
 function getApiBase(): string {
   const override = process.env["EXPO_PUBLIC_API_URL"];
@@ -348,29 +308,6 @@ function getSocketUrl(): string {
   if (domain) return `https://${domain}`;
   return "https://echo-stream.replit.app";
 }
-
-const SOCKET_DIAGNOSTICS_ENABLED =
-  (typeof __DEV__ !== "undefined" && __DEV__) ||
-  process.env["EXPO_PUBLIC_E2E_DIAGNOSTICS"] === "1";
-
-/** While active and joined, re-run user:join with `since` so a dropped fan-out can be recovered. */
-const FOREGROUND_CATCH_UP_INTERVAL_MS = 90 * 1000;
-
-let socketDiagnostics: SocketDiagnostics = emptyDiagnostics("");
-
-function updateDiagnostics(patch: Partial<SocketDiagnostics>, event?: string) {
-  socketDiagnostics = { ...socketDiagnostics, ...patch };
-  if (SOCKET_DIAGNOSTICS_ENABLED && event) {
-    console.log(`[ServerContext][socket] ${event}`, JSON.stringify(patch));
-  }
-}
-
-/** Snapshot for a diagnostics screen. Transport-open is not the same as joined. */
-export function getSocketDiagnostics(): SocketDiagnostics {
-  return { ...socketDiagnostics };
-}
-
-export type { RecoveryEmailOutcome } from "@/utils/recovery-email";
 
 
 export function ServerProvider({ children }: { children: React.ReactNode }) {
@@ -389,8 +326,9 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const messageHandlers = useRef<Set<MessageHandler>>(new Set());
   const typingHandlers = useRef<Set<(d: { chatId: string; userId: string; name: string; typing: boolean; emoji?: string }) => void>>(new Set());
   const readReceiptHandlers = useRef<Set<ReadReceiptHandler>>(new Set());
-  const reactionHandlers = useRef<Set<MessageReactionHandler>>(new Set());
   const messageBlockedHandlers = useRef<Set<MessageBlockedHandler>>(new Set());
+  const messageHiddenHandlers = useRef<Set<MessageHiddenHandler>>(new Set());
+  const messageRemovedHandlers = useRef<Set<MessageRemovedHandler>>(new Set());
   const contactRequestHandlers = useRef<Set<ContactRequestHandler>>(new Set());
   const contactApprovedHandlers = useRef<Set<ContactApprovedHandler>>(new Set());
   const timeOverrideHandlers = useRef<Set<TimeOverrideHandler>>(new Set());
@@ -399,35 +337,17 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const checkinProgressHandlers = useRef<Set<CheckinProgressHandler>>(new Set());
   const authTokenRef = useRef<string | null>(null);
   const outboxRef = useRef<MessageOutboxEntry[]>([]);
-  const outboxInFlightRef = useRef<Set<string>>(new Set());
   const flushOutboxRef = useRef<() => Promise<void>>(async () => {});
   // Tracks when the socket last disconnected so we can request missed messages on rejoin
   const disconnectTimeRef = useRef<number | null>(null);
   const serverUserIdRef = useRef<string | null>(null);
-  // Newest server createdAt this device has received (server clock).
-  const lastSeenMessageAtRef = useRef<number | null>(null);
-  const lastSeenLoadedForRef = useRef<string | null>(null);
-  // Device time of the last user:join the server acknowledged.
-  const lastCaughtUpAtRef = useRef<number | null>(null);
-  const pendingCatchUpAtRef = useRef<number | null>(null);
-  const candidateCatchUpAtRef = useRef<number | null>(null);
-  const socketUserIdRef = useRef<string | null>(null);
-  const backgroundedAtRef = useRef<number | null>(null);
-  // True only after the server acknowledged user:join with user:joined.
-  const userJoinedRef = useRef(false);
-  const joinAttemptsRef = useRef(0);
-  const joinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingChatJoinsRef = useRef<Set<string>>(new Set());
 
   async function persistServerIdentity(userId: string, authToken: string): Promise<void> {
-    authTokenRef.current = authToken;
-    cachedAuthToken = authToken;
     await AsyncStorage.multiSet([
       [SERVER_USER_KEY, userId],
       [SERVER_TOKEN_KEY, authToken],
     ]);
     try {
-      if (Platform.OS === "web") return;
       await SecureStore.setItemAsync(
         SECURE_SERVER_IDENTITY_KEY,
         serializeServerIdentity({ userId, authToken }),
@@ -465,9 +385,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.getItem(SERVER_USER_KEY),
       AsyncStorage.getItem(SERVER_TOKEN_KEY),
       AsyncStorage.getItem(PREVIOUS_IDENTITY_KEY),
-      Platform.OS === "web"
-        ? Promise.resolve(null)
-        : SecureStore.getItemAsync(SECURE_SERVER_IDENTITY_KEY).catch(() => null),
+      SecureStore.getItemAsync(SECURE_SERVER_IDENTITY_KEY).catch(() => null),
     ]).then(async ([localId, localToken, prevRaw, secureIdentity]) => {
       if (prevRaw) {
         try { setPreviousUserId((JSON.parse(prevRaw) as { userId: string }).userId); } catch { /* ignore */ }
@@ -496,207 +414,36 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // API #15: leaving active emits "user:away" with no payload. The socket
-  // stays up so rooms and the outbox survive. The server marks this
-  // connection away (another foreground socket for the same user stays
-  // online). Foreground is the existing user:join, which still sends `since`.
-  // TF build 29 ASC AHrW0N4I20KFwkP7MjR9J74.
+  // Re-connect and catch up on missed messages when the app returns to foreground
   useEffect(() => {
-    function emitUserAway() {
-      const socket = socketRef.current;
-      if (!socket?.connected) return;
-      socket.emit("user:away");
-      updateDiagnostics({}, "user:away");
-    }
-
     function handleAppStateChange(nextState: AppStateStatus) {
-      if (nextState === "background" || nextState === "inactive") {
-        if (backgroundedAtRef.current === null) backgroundedAtRef.current = Date.now();
-        emitUserAway();
-        return;
+      if (nextState === "active") {
+        const userId = serverUserIdRef.current;
+        if (!userId) return;
+        if (!socketRef.current) {
+          connectSocket(userId);
+          return;
+        }
+        if (!socketRef.current.connected) {
+          // Socket.io auto-reconnects, but if it hasn't yet we nudge it manually
+          socketRef.current.connect();
+        } else {
+          // Already connected — re-emit user:join so the server rejoins us to
+          // all chat rooms and sends any messages we missed while backgrounded.
+          const since = disconnectTimeRef.current ?? undefined;
+          socketRef.current.emit("user:join", since ? { userId, since } : userId);
+        }
       }
-      if (nextState !== "active") return;
-      const userId = serverUserIdRef.current;
-      if (!userId) return;
-      const socket = socketRef.current;
-      if (!socket) {
-        connectSocket(userId);
-        return;
-      }
-      if (!socket.connected) {
-        // Socket.io auto-reconnects; nudge it. "connect" will send user:join.
-        socket.connect();
-        return;
-      }
-      if (shouldForceReconnect(backgroundedAtRef.current, Date.now())) {
-        // After a long background the OS may have frozen the websocket while
-        // socket.connected still reads true. Force a fresh transport.
-        updateDiagnostics({}, "foreground: forcing reconnect");
-        if (disconnectTimeRef.current === null) disconnectTimeRef.current = backgroundedAtRef.current;
-        socket.disconnect();
-        socket.connect();
-        return;
-      }
-      sendUserJoin(socket, userId, "foreground");
     }
 
     const sub = AppState.addEventListener("change", handleAppStateChange);
-    const interval = setInterval(() => {
-      const socket = socketRef.current;
-      const userId = serverUserIdRef.current;
-      if (!socket?.connected || !userId || !userJoinedRef.current) return;
-      if (AppState.currentState !== "active") return;
-      sendUserJoin(socket, userId, "periodic catch-up");
-    }, FOREGROUND_CATCH_UP_INTERVAL_MS);
-    return () => {
-      sub.remove();
-      clearInterval(interval);
-    };
+    return () => sub.remove();
   }, []);
 
-  async function loadLastSeen(userId: string): Promise<void> {
-    if (lastSeenLoadedForRef.current === userId) return;
-    lastSeenLoadedForRef.current = userId;
-    try {
-      const [[, rawSeen], [, rawCaughtUp]] = await AsyncStorage.multiGet([
-        lastSeenStorageKey(userId),
-        lastCaughtUpStorageKey(userId),
-      ]);
-      if (serverUserIdRef.current !== userId) return;
-      const seen = rawSeen ? Number(rawSeen) : NaN;
-      if (Number.isFinite(seen)) {
-        lastSeenMessageAtRef.current = advanceLastSeen(lastSeenMessageAtRef.current, seen);
-      }
-      const caughtUp = rawCaughtUp ? Number(rawCaughtUp) : NaN;
-      if (Number.isFinite(caughtUp) && lastCaughtUpAtRef.current === null) {
-        lastCaughtUpAtRef.current = caughtUp;
-      }
-    } catch { /* catch-up falls back to device gap markers */ }
-  }
-
-  function noteMessageSeen(createdAt: unknown) {
-    const prev = lastSeenMessageAtRef.current;
-    const next = advanceLastSeen(prev, createdAt);
-    if (next === prev || next === null) return;
-    lastSeenMessageAtRef.current = next;
-    updateDiagnostics({ lastSeenMessageAt: next });
-    const userId = serverUserIdRef.current;
-    if (userId) AsyncStorage.setItem(lastSeenStorageKey(userId), String(next)).catch(() => {});
-  }
-
-  function commitCatchUpCandidate(userId: string) {
-    const candidate = candidateCatchUpAtRef.current;
-    candidateCatchUpAtRef.current = null;
-    if (candidate === null) return;
-    if (lastCaughtUpAtRef.current !== null && candidate <= lastCaughtUpAtRef.current) return;
-    lastCaughtUpAtRef.current = candidate;
-    updateDiagnostics({ lastCaughtUpAt: candidate });
-    AsyncStorage.setItem(lastCaughtUpStorageKey(userId), String(candidate)).catch(() => {});
-  }
-
-  function clearJoinTimer() {
-    if (joinTimerRef.current) {
-      clearTimeout(joinTimerRef.current);
-      joinTimerRef.current = null;
-    }
-  }
-
-  function markNotJoined(reason: string | null) {
-    clearJoinTimer();
-    pendingCatchUpAtRef.current = null;
-    candidateCatchUpAtRef.current = null;
-    userJoinedRef.current = false;
-    setIsConnected(false);
-    updateDiagnostics(
-      reason ? { userJoined: false, lastError: reason, lastErrorAt: Date.now() } : { userJoined: false },
-      reason ? "not joined" : undefined,
-    );
-  }
-
-  function resetRealtimeAnchors() {
-    lastSeenMessageAtRef.current = null;
-    lastSeenLoadedForRef.current = null;
-    lastCaughtUpAtRef.current = null;
-    pendingCatchUpAtRef.current = null;
-    candidateCatchUpAtRef.current = null;
-    pendingChatJoinsRef.current.clear();
-    disconnectTimeRef.current = null;
-    backgroundedAtRef.current = null;
-  }
-
-  /**
-   * Send user:join with a catch-up `since`, and re-send if the server never
-   * acknowledges. Connected stays false until `user:joined`.
-   */
-  function sendUserJoin(socket: Socket, userId: string, reason: string) {
-    if (!socket.connected || socketRef.current !== socket) return;
-    clearJoinTimer();
-    const since = computeJoinSince({
-      lastCaughtUpAt: lastCaughtUpAtRef.current,
-      lastSeenMessageAt: lastSeenMessageAtRef.current,
-      lastDisconnectAt: disconnectTimeRef.current,
-      lastBackgroundAt: backgroundedAtRef.current,
-      now: Date.now(),
-    });
-    joinAttemptsRef.current += 1;
-    if (pendingCatchUpAtRef.current === null) pendingCatchUpAtRef.current = Date.now();
-    socket.emit("user:join", joinPayload(userId, since));
-    updateDiagnostics({
-      joinAttempts: joinAttemptsRef.current,
-      lastJoinSentAt: Date.now(),
-      lastJoinSince: since ?? null,
-    }, `user:join (${reason})`);
-    joinTimerRef.current = setTimeout(() => {
-      joinTimerRef.current = null;
-      if (userJoinedRef.current || socketRef.current !== socket || !socket.connected) return;
-      if (joinAttemptsRef.current >= MAX_JOIN_ATTEMPTS) {
-        markNotJoined("user:join not acknowledged");
-        return;
-      }
-      sendUserJoin(socket, userId, "retry");
-    }, JOIN_ACK_TIMEOUT_MS * Math.min(joinAttemptsRef.current, 3));
-  }
-
-  function joinChatRoom(chatId: string) {
-    const socket = socketRef.current;
-    if (socket?.connected && userJoinedRef.current) {
-      socket.emit("chat:join", chatId);
-    } else {
-      pendingChatJoinsRef.current.add(chatId);
-    }
-  }
-
-  function teardownSocket() {
-    clearJoinTimer();
-    const old = socketRef.current;
-    socketRef.current = null;
-    if (old) {
-      old.removeAllListeners();
-      old.disconnect();
-    }
-    socketUserIdRef.current = null;
-    pendingCatchUpAtRef.current = null;
-    candidateCatchUpAtRef.current = null;
-    userJoinedRef.current = false;
-    setIsConnected(false);
-  }
-
   function connectSocket(userId: string) {
-    const existing = socketRef.current;
-    if (existing && socketUserIdRef.current !== userId) {
-      teardownSocket();
-    } else if (existing && (existing.connected || existing.active)) {
-      if (!existing.connected) existing.connect();
-      return;
-    }
-    if (socketRef.current) teardownSocket();
+    if (socketRef.current?.connected) return;
 
-    const serverUrl = getSocketUrl();
-    socketDiagnostics = emptyDiagnostics(serverUrl);
-    updateDiagnostics({ userId, lastSeenMessageAt: lastSeenMessageAtRef.current }, "connectSocket");
-    void loadLastSeen(userId);
-
-    const socket = io(serverUrl, {
+    const socket = io(getSocketUrl(), {
       path: "/api/socket.io",
       transports: ["websocket", "polling"],
       reconnection: true,
@@ -704,85 +451,30 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       timeout: 10000,
       auth: (cb) => cb({ token: authTokenRef.current }),
     });
-    socketRef.current = socket;
-    socketUserIdRef.current = userId;
 
     socket.on("connect", () => {
-      // Transport is up, but we are NOT ready until user:joined arrives.
-      userJoinedRef.current = false;
-      joinAttemptsRef.current = 0;
-      setIsConnected(false);
-      updateDiagnostics({ transportConnected: true, socketId: socket.id ?? null, userJoined: false }, "connect");
-      void loadLastSeen(userId).finally(() => {
-        if (socketRef.current === socket) sendUserJoin(socket, userId, "connect");
-      });
-    });
-
-    socket.on("user:joined", (data: { userId?: string; chatRooms?: string[] }) => {
-      if (socketRef.current !== socket) return;
-      if (data?.userId && data.userId !== userId) {
-        markNotJoined(`user:joined for unexpected user ${data.userId}`);
-        return;
-      }
-      clearJoinTimer();
-      userJoinedRef.current = true;
       setIsConnected(true);
-      joinAttemptsRef.current = 0;
-      commitCatchUpCandidate(userId);
-      candidateCatchUpAtRef.current = pendingCatchUpAtRef.current;
-      pendingCatchUpAtRef.current = null;
+      // Pass `since` so the server can deliver messages missed during the gap
+      const since = disconnectTimeRef.current ?? undefined;
+      socket.emit("user:join", since ? { userId, since } : userId);
       disconnectTimeRef.current = null;
-      backgroundedAtRef.current = null;
-      updateDiagnostics({
-        userJoined: true,
-        lastJoinedAt: Date.now(),
-        joinedRoomCount: Array.isArray(data?.chatRooms) ? data.chatRooms.length : null,
-      }, "user:joined");
-      const pending = [...pendingChatJoinsRef.current];
-      pendingChatJoinsRef.current.clear();
-      pending.forEach((chatId) => socket.emit("chat:join", chatId));
       void flushOutboxRef.current();
     });
 
-    socket.on("error", (payload: unknown) => {
-      const message = typeof (payload as { message?: unknown } | null)?.message === "string"
-        ? (payload as { message: string }).message
-        : String(payload);
-      if (isJoinAuthError(payload)) {
-        markNotJoined(message);
-      } else {
-        updateDiagnostics({ lastError: message, lastErrorAt: Date.now() }, "server error");
-      }
-    });
-
-    socket.on("disconnect", (reason: string) => {
-      clearJoinTimer();
-      pendingCatchUpAtRef.current = null;
-      candidateCatchUpAtRef.current = null;
-      userJoinedRef.current = false;
+    socket.on("disconnect", () => {
       setIsConnected(false);
-      if (disconnectTimeRef.current === null) disconnectTimeRef.current = Date.now();
-      updateDiagnostics({ transportConnected: false, userJoined: false, lastError: `disconnect: ${reason}`, lastErrorAt: Date.now() }, "disconnect");
+      disconnectTimeRef.current = Date.now();
     });
 
     socket.on("message:new", (msg: ServerMessage) => {
-      noteMessageSeen(msg?.createdAt);
-      updateDiagnostics({ lastMessageNewAt: Date.now() });
-      const createdAt = coerceEpochMillis(msg?.createdAt);
-      const normalized = { ...msg, createdAt: Number.isFinite(createdAt) ? createdAt : 0 };
-      messageHandlers.current.forEach((h) => h(normalized, "live"));
+      messageHandlers.current.forEach((h) => h(msg, "live"));
     });
 
     // Deliver any messages that arrived while the socket was disconnected
     socket.on("missed_messages", (data: { messages: ServerMessage[] }) => {
       if (Array.isArray(data?.messages)) {
-        updateDiagnostics({ lastMissedBatchSize: data.messages.length }, "missed_messages");
-        queueMicrotask(() => { if (socketRef.current === socket) commitCatchUpCandidate(userId); });
         data.messages.forEach((msg) => {
-          noteMessageSeen(msg?.createdAt);
-          const createdAt = coerceEpochMillis(msg?.createdAt);
-          const normalized = { ...msg, createdAt: Number.isFinite(createdAt) ? createdAt : 0 };
-          messageHandlers.current.forEach((h) => h(normalized, "missed"));
+          messageHandlers.current.forEach((h) => h(msg, "missed"));
         });
       }
     });
@@ -795,18 +487,23 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       readReceiptHandlers.current.forEach((h) => h(data));
     });
 
-    socket.on("message:reaction", (data: MessageReactionEvent) => {
-      if (!data || typeof data.chatId !== "string" || typeof data.messageId !== "string") return;
-      reactionHandlers.current.forEach((h) => h(data));
-    });
-
     socket.on("message:blocked", (data: {
       chatId: string;
       localId?: string;
-      status: "pending" | "blocked" | "group_limit";
+      status: "pending" | "blocked" | "group_limit" | "user_block";
       message: string;
     }) => {
       messageBlockedHandlers.current.forEach((h) => h(data));
+    });
+
+    socket.on("message:hidden", (data: { chatId: string; messageId: string; senderId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageHiddenHandlers.current.forEach((handler) => handler(data));
+    });
+
+    socket.on("message:removed", (data: { chatId: string; messageId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageRemovedHandlers.current.forEach((handler) => handler(data));
     });
 
     // In-app parent notification: child attempted to contact someone new
@@ -839,8 +536,9 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
     socket.on("connect_error", (err) => {
       console.log("[ServerContext] socket connect_error:", err.message);
-      updateDiagnostics({ lastError: `connect_error: ${err.message}`, lastErrorAt: Date.now() }, "connect_error");
     });
+
+    socketRef.current = socket;
   }
 
   const registerOnServer = useCallback(
@@ -908,11 +606,14 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         const data = await res.json() as { user?: ServerUser; authToken?: string };
         if (!data.user?.id || !data.authToken) return null;
 
+        authTokenRef.current = data.authToken;
+        cachedAuthToken = data.authToken;
         await persistServerIdentity(data.user.id, data.authToken);
         setServerUserId(data.user.id);
         serverUserIdRef.current = data.user.id;
-        resetRealtimeAnchors();
-        teardownSocket();
+        socketRef.current?.disconnect();
+        socketRef.current = null;
+        disconnectTimeRef.current = null;
         connectSocket(data.user.id);
         return data.user;
       } catch (error) {
@@ -922,67 +623,6 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
-
-  const requestRecoveryEmail = useCallback(
-    async (target: { email?: string; phone?: string }): Promise<RecoveryEmailOutcome> => {
-      const email = target.email?.trim() || undefined;
-      const phone = target.phone?.trim() || undefined;
-      if (!email && !phone) return { result: "missing_target" };
-      try {
-        const res = await fetchWithTimeout(`${getApiBase()}/users/recover/request-email`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...(email ? { email } : {}), ...(phone ? { phone } : {}) }),
-        });
-        if (res.ok) return { result: "sent" };
-        const body = await res.json().catch(() => ({})) as { error?: unknown; retryAfterSeconds?: unknown };
-        const errorCode = typeof body.error === "string" ? body.error : undefined;
-        const result = mapRecoveryEmailResponse(res.status, errorCode);
-        if (result === "rate_limited") {
-          return { result, retryAfterSeconds: parseRetryAfterSeconds(body.retryAfterSeconds, res.headers?.get?.("Retry-After")) };
-        }
-        return { result };
-      } catch (error) {
-        console.warn("[ServerContext] recovery email request failed", error);
-        return { result: "network_error" };
-      }
-    },
-    []
-  );
-
-  const fetchRecoveryEmail = useCallback(async (): Promise<string | null> => {
-    const userId = serverUserIdRef.current;
-    if (!userId) return null;
-    try {
-      const res = await fetchWithTimeout(`${getApiBase()}/users/${userId}/email`, {
-        headers: await getAuthHeaders(),
-      });
-      if (!res.ok) return null;
-      const body = await res.json().catch(() => ({})) as { email?: unknown };
-      return typeof body.email === "string" && body.email.trim() ? body.email.trim() : null;
-    } catch (error) {
-      console.warn("[ServerContext] fetchRecoveryEmail failed", error);
-      return null;
-    }
-  }, []);
-
-  const updateRecoveryEmail = useCallback(async (email: string): Promise<boolean> => {
-    const userId = serverUserIdRef.current;
-    const clean = email.trim();
-    if (!userId || !clean) return false;
-    const headers = { "Content-Type": "application/json", ...(await getAuthHeaders()) };
-    const body = JSON.stringify({ email: clean });
-    try {
-      const res = await fetchWithTimeout(`${getApiBase()}/users/${userId}/email`, { method: "PUT", headers, body });
-      if (res.ok) return true;
-      if (res.status !== 404 && res.status !== 405) return false;
-      const fallback = await fetchWithTimeout(`${getApiBase()}/users/${userId}`, { method: "PATCH", headers, body });
-      return fallback.ok;
-    } catch (error) {
-      console.warn("[ServerContext] updateRecoveryEmail failed", error);
-      return false;
-    }
-  }, []);
 
   const acknowledgeRecoveryCode = useCallback(async (): Promise<boolean> => {
     const userId = serverUserIdRef.current;
@@ -1047,7 +687,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           return { chatId: null, approval: err.approval, error: err.error };
         }
         const data = await res.json() as { chatId: string };
-        joinChatRoom(data.chatId);
+        socketRef.current?.emit("chat:join", data.chatId);
         return { chatId: data.chatId };
       } catch {
         return { chatId: null, error: "Network error" };
@@ -1059,6 +699,16 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const onMessageBlocked = useCallback((handler: MessageBlockedHandler) => {
     messageBlockedHandlers.current.add(handler);
     return () => { messageBlockedHandlers.current.delete(handler); };
+  }, []);
+
+  const onMessageHidden = useCallback((handler: MessageHiddenHandler) => {
+    messageHiddenHandlers.current.add(handler);
+    return () => { messageHiddenHandlers.current.delete(handler); };
+  }, []);
+
+  const onMessageRemoved = useCallback((handler: MessageRemovedHandler) => {
+    messageRemovedHandlers.current.add(handler);
+    return () => { messageRemovedHandlers.current.delete(handler); };
   }, []);
 
   const switchActiveUser = useCallback(async (userId: string, authToken: string) => {
@@ -1075,11 +725,15 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     if (prevId !== userId) {
       await updateProfile(clearCachedLanguageForIdentitySwitch());
     }
+    authTokenRef.current = authToken;
+    cachedAuthToken = authToken;
     await persistServerIdentity(userId, authToken);
     setServerUserId(userId);
     serverUserIdRef.current = userId;
-    resetRealtimeAnchors();
-    teardownSocket();
+    // Reconnect the socket as the new identity
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    disconnectTimeRef.current = null;
     connectSocket(userId);
     void provisionRecoveryCode(userId, authToken);
   }, [updateProfile]);
@@ -1095,11 +749,14 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       if (serverUserIdRef.current !== prev.userId) {
         await updateProfile(clearCachedLanguageForIdentitySwitch());
       }
-      await persistServerIdentity(prev.userId, prev.authToken);
+      authTokenRef.current = prev.authToken;
+      cachedAuthToken = prev.authToken;
+    await persistServerIdentity(prev.userId, prev.authToken);
       setServerUserId(prev.userId);
       serverUserIdRef.current = prev.userId;
-      resetRealtimeAnchors();
-      teardownSocket();
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+      disconnectTimeRef.current = null;
       connectSocket(prev.userId);
       void provisionRecoveryCode(prev.userId, prev.authToken);
       return true;
@@ -1152,7 +809,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           return { chatId: null, approval: err.approval, error: err.error };
         }
         const data = await res.json() as { chatId: string };
-        joinChatRoom(data.chatId);
+        socketRef.current?.emit("chat:join", data.chatId);
         return { chatId: data.chatId };
       } catch {
         return { chatId: null, error: "Network error" };
@@ -1185,76 +842,66 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const postOutboxEntry = useCallback(async (entry: MessageOutboxEntry) => {
-    const send = async () => {
-      const headers = await getAuthHeaders();
-      if (headers["X-Auth-Token"] && !authTokenRef.current) {
-        authTokenRef.current = headers["X-Auth-Token"];
-      }
-      return fetch(`${getApiBase()}/chats/${entry.chatId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify(restMessageBody(entry)),
-      });
-    };
-    let res = await send();
-    if (res.status === 401) {
-      const recovered = await rehydrateAuthToken(cachedAuthToken);
-      if (recovered) authTokenRef.current = recovered;
-      res = await send();
-    }
+    const res = await fetch(`${getApiBase()}/chats/${entry.chatId}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
+      body: JSON.stringify({
+        text: entry.text,
+        type: entry.media ? "image" : "text",
+        clientId: entry.localId,
+        ...(entry.media ? { media: entry.media } : {}),
+      }),
+    });
     const data = await res.json().catch(() => ({})) as { error?: string; code?: string; approval?: string };
     if (res.ok) return { ok: true as const };
     const status = data.code || data.approval || "";
-    const authFailed = res.status === 401 || status === "auth";
     return {
       ok: false as const,
-      error: authFailed ? SESSION_INVALID_MESSAGE : (data.error ?? "Message not delivered"),
+      error: data.error ?? "Message not delivered",
       retryable: res.status >= 500,
-      suppressed: status === "blocked" || status === "pending" || status === "group_limit",
-      ...(authFailed ? { code: "auth" } : status ? { code: status } : {}),
+      suppressed: status === "blocked" || status === "pending" || status === "group_limit" || status === "user_block" || status === "suspended",
     };
   }, []);
 
   const deliverOutboxEntry = useCallback(async (entry: MessageOutboxEntry) => {
-    const flightKey = `${entry.ownerUserId}:${entry.localId}`;
-    if (outboxInFlightRef.current.has(flightKey)) {
-      return { ok: false as const, error: "Message not delivered", retryable: true };
-    }
-    outboxInFlightRef.current.add(flightKey);
-    try {
-      const payload = socketMessagePayload(entry);
-      const socket = socketRef.current;
-      // An unjoined socket rejects message:send as auth. REST uses X-Auth-Token
-      // and is the path until user:joined, including image data URLs.
-      if (socket?.connected && userJoinedRef.current) {
-        const acked = await new Promise<{ ok: boolean; error?: string; status?: string } | null>((resolve) => {
-          let settled = false;
-          const finish = (value: { ok: boolean; error?: string; status?: string } | null) => {
-            if (settled) return;
-            settled = true;
-            resolve(value);
-          };
-          socket.timeout(20000).emit("message:send", payload, (err: unknown, result?: { ok: boolean; error?: string; status?: string }) => {
-            if (err || !result) finish(null);
-            else finish(result);
-          });
+    const payload = {
+      chatId: entry.chatId,
+      senderId: entry.ownerUserId,
+      text: entry.text,
+      type: entry.media ? "image" : "text",
+      localId: entry.localId,
+      ...(entry.media ? { media: entry.media } : {}),
+    };
+    const socket = socketRef.current;
+    if (socket?.connected) {
+      const acked = await new Promise<{ ok: boolean; error?: string; status?: string } | null>((resolve) => {
+        let settled = false;
+        const finish = (value: { ok: boolean; error?: string; status?: string } | null) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        socket.timeout(20000).emit("message:send", payload, (err: unknown, result?: { ok: boolean; error?: string; status?: string }) => {
+          if (err || !result) finish(null);
+          else finish(result);
         });
-        if (acked?.ok) {
-          persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
-          return { ok: true as const };
-        }
-        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit"].includes(acked.status);
-        if (acked && acked.ok === false && terminal) {
-          persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
-          return {
-            ok: false as const,
-            error: acked.error ?? "Message not delivered",
-            retryable: false,
-            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit",
-            code: acked.status,
-          };
-        }
+      });
+      if (acked?.ok) {
+        persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
+        return { ok: true as const };
       }
+      const terminal = acked?.status != null && ["invalid", "auth", "not_member", "blocked", "pending", "group_limit", "user_block", "suspended"].includes(acked.status);
+      if (acked && acked.ok === false && terminal) {
+        persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
+        return {
+          ok: false as const,
+          error: acked.error ?? "Message not delivered",
+          retryable: false,
+          suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit" || acked.status === "user_block" || acked.status === "suspended",
+        };
+      }
+    }
+    try {
       const posted = await postOutboxEntry(entry);
       if (posted.ok || !posted.retryable) {
         persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
@@ -1262,8 +909,6 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       return posted;
     } catch {
       return { ok: false as const, error: "Message not delivered", retryable: true };
-    } finally {
-      outboxInFlightRef.current.delete(flightKey);
     }
   }, [persistOutbox, postOutboxEntry]);
 
@@ -1286,7 +931,11 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       media?: ServerImageMedia,
     ) => {
       if (!localId) {
-        return { ok: false as const, error: "Message not delivered", retryable: true };
+        if (!socketRef.current?.connected) {
+          return { ok: false as const, error: "Message not delivered", retryable: true };
+        }
+        socketRef.current.emit("message:send", { chatId, senderId, text, type: media ? "image" : "text", media });
+        return { ok: true as const };
       }
       const entry: MessageOutboxEntry = { chatId, text, localId, ownerUserId: senderId, ...(media ? { media } : {}) };
       persistOutbox(senderId, upsertOutboxEntry(outboxRef.current, entry));
@@ -1552,34 +1201,6 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     return () => { readReceiptHandlers.current.delete(handler); };
   }, []);
 
-  const postMessageReaction = useCallback(
-    async (chatId: string, messageId: string, emoji: string): Promise<MessageReactionEvent | null> => {
-      try {
-        const res = await fetch(
-          `${getApiBase()}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reactions`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
-            body: JSON.stringify({ emoji }),
-          },
-        );
-        if (!res.ok) return null;
-        const data = await res.json() as MessageReactionEvent;
-        if (!data || typeof data.messageId !== "string" || typeof data.chatId !== "string") return null;
-        return data;
-      } catch (error) {
-        console.warn("[ServerContext] postMessageReaction error:", error);
-        return null;
-      }
-    },
-    [],
-  );
-
-  const onMessageReaction = useCallback((handler: MessageReactionHandler) => {
-    reactionHandlers.current.add(handler);
-    return () => { reactionHandlers.current.delete(handler); };
-  }, []);
-
   const translateMessage = useCallback(
     async (text: string, targetLanguage: string, sourceLanguage?: string): Promise<string> => {
       try {
@@ -1756,6 +1377,38 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const reportContent = useCallback(async (input: ReportInput) => {
+    try {
+      return await createReport(getApiBase(), await getAuthHeaders(), input);
+    } catch {
+      return { ok: false as const, error: "Network error" };
+    }
+  }, []);
+
+  const blockUser = useCallback(async (userId: string) => {
+    try {
+      return (await postBlock(getApiBase(), await getAuthHeaders(), userId)).ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const unblockUser = useCallback(async (userId: string) => {
+    try {
+      return (await removeBlock(getApiBase(), await getAuthHeaders(), userId)).ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const listBlockedUsers = useCallback(async () => {
+    try {
+      return await fetchBlocks(getApiBase(), await getAuthHeaders());
+    } catch {
+      return null;
+    }
+  }, []);
+
   return (
     <ServerContext.Provider
       value={{
@@ -1769,14 +1422,17 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         replaceRecoveryCode,
         registerOnServer,
         recoverServerAccount,
-        requestRecoveryEmail,
-        fetchRecoveryEmail,
-        updateRecoveryEmail,
         updateServerProfile,
         fetchServerUser,
         findUsers,
         getOrCreateDirectChat,
         onMessageBlocked,
+        onMessageHidden,
+        onMessageRemoved,
+        reportContent,
+        blockUser,
+        unblockUser,
+        listBlockedUsers,
         onContactRequest,
         onContactApproved,
         onTimeOverride,
@@ -1787,8 +1443,6 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         createServerGroupChat,
         fetchMessages,
         sendServerMessage,
-        postMessageReaction,
-        onMessageReaction,
         listScheduledMessages,
         createScheduledMessage,
         updateScheduledMessage,
@@ -1832,30 +1486,10 @@ export function useServer() {
 
 let cachedAuthToken: string | null = null;
 
-/**
- * Re-read the auth token from AsyncStorage, falling back to the SecureStore
- * recovery identity. When `rejectedToken` is given (REST 401), a different
- * stored copy is preferred. Restores AsyncStorage from SecureStore if missing.
- */
-async function rehydrateAuthToken(rejectedToken: string | null = null): Promise<string | null> {
-  const localToken = await AsyncStorage.getItem(SERVER_TOKEN_KEY).catch(() => null);
-  const secureIdentity = Platform.OS === "web"
-    ? null
-    : await SecureStore.getItemAsync(SECURE_SERVER_IDENTITY_KEY).catch(() => null);
-  const token = pickRehydratedAuthToken(localToken, secureIdentity, rejectedToken);
-  if (token) {
-    cachedAuthToken = token;
-    if (token !== localToken) {
-      await AsyncStorage.setItem(SERVER_TOKEN_KEY, token).catch(() => {});
-    }
-  }
-  return token;
-}
-
 /** Auth headers for server requests that require a proven identity. */
 export async function getAuthHeaders(): Promise<Record<string, string>> {
   if (!cachedAuthToken) {
-    await rehydrateAuthToken();
+    cachedAuthToken = await AsyncStorage.getItem(SERVER_TOKEN_KEY);
   }
   return cachedAuthToken ? { "X-Auth-Token": cachedAuthToken } : {};
 }
