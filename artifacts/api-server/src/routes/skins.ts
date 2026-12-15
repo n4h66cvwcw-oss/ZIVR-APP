@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { AI_FEATURE_DISABLED_BETA, anthropicClient, skinAiGenerationAllowed } from "../lib/ai-gate";
-import { SKIN_SYSTEM_PROMPT, skinCopyIsRestricted } from "../lib/skin-prompt";
+import { SKIN_SYSTEM_PROMPT, SKIN_THEME_RESTRICTED_ERROR, skinCopyIsRestricted } from "../lib/skin-prompt";
 
 const router = Router();
 
@@ -51,7 +51,7 @@ router.post("/generate", async (req, res) => {
     if (skinCopyIsRestricted(skinData)) {
       res.status(422).json({
         code: "SKIN_THEME_RESTRICTED",
-        error: "That theme uses a real person, team, or trademark. Ask for a generic style or a color palette instead.",
+        error: SKIN_THEME_RESTRICTED_ERROR,
       });
       return;
     }

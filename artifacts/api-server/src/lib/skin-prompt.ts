@@ -35,7 +35,7 @@ Design rules:
 - Refuse requests that name real people, including celebrities, athletes, and other public figures
 - Refuse sports teams, leagues, logos, mascots, and other brands' trademarks or characters
 - Do not imitate a real person's likeness, a team's colors as that team's identity, a league, a logo, a mascot, or a trademarked character
-- When a request is restricted, do not use that name. Offer a generic style or a color palette instead, such as "blue and gold basketball court"
+- When a request is restricted, do not use that name. Offer a generic style or a color palette instead, such as "hardwood court under the lights"
 - The name, description, tags, and emoji must not include a real person's name, a team, a league, a logo, a mascot, or a trademark`;
 
 /**
@@ -52,6 +52,9 @@ const RESTRICTED_MARK = new RegExp(
   ].join("|"),
   "i",
 );
+
+export const SKIN_THEME_RESTRICTED_ERROR =
+  "That theme uses a real person, team, or trademark. Ask for a generic style or a color palette instead.";
 
 export function skinCopyIsRestricted(value: unknown): boolean {
   const text = collectSkinText(value);
