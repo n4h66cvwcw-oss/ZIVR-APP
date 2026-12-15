@@ -418,8 +418,8 @@ export async function migrate(): Promise<void> {
   await query(`
     CREATE TABLE IF NOT EXISTS content_reports (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      reporter_id UUID NOT NULL REFERENCES vm_users(id) ON DELETE CASCADE,
-      reported_user_id UUID NOT NULL REFERENCES vm_users(id) ON DELETE CASCADE,
+      reporter_id UUID REFERENCES vm_users(id) ON DELETE SET NULL,
+      reported_user_id UUID REFERENCES vm_users(id) ON DELETE SET NULL,
       message_id UUID REFERENCES vm_messages(id) ON DELETE SET NULL,
       chat_id UUID REFERENCES vm_chats(id) ON DELETE SET NULL,
       reason TEXT NOT NULL CHECK (reason IN ('spam', 'harassment', 'inappropriate', 'csam', 'other')),
@@ -429,6 +429,22 @@ export async function migrate(): Promise<void> {
     )
   `);
   await query(`CREATE INDEX IF NOT EXISTS idx_content_reports_status ON content_reports (status, created_at DESC)`);
+  // Existing databases created these user keys NOT NULL ON DELETE CASCADE.
+  // In-app account deletion must null the ids and keep the report row.
+  await query(`ALTER TABLE content_reports ALTER COLUMN reporter_id DROP NOT NULL`);
+  await query(`ALTER TABLE content_reports ALTER COLUMN reported_user_id DROP NOT NULL`);
+  await query(`ALTER TABLE content_reports DROP CONSTRAINT IF EXISTS content_reports_reporter_id_fkey`);
+  await query(`ALTER TABLE content_reports DROP CONSTRAINT IF EXISTS content_reports_reported_user_id_fkey`);
+  await query(`
+    ALTER TABLE content_reports
+      ADD CONSTRAINT content_reports_reporter_id_fkey
+      FOREIGN KEY (reporter_id) REFERENCES vm_users(id) ON DELETE SET NULL
+  `);
+  await query(`
+    ALTER TABLE content_reports
+      ADD CONSTRAINT content_reports_reported_user_id_fkey
+      FOREIGN KEY (reported_user_id) REFERENCES vm_users(id) ON DELETE SET NULL
+  `);
   await query(`ALTER TABLE content_reports DROP CONSTRAINT IF EXISTS content_reports_reason_check`);
   await query(`
     ALTER TABLE content_reports

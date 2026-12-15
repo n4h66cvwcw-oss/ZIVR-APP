@@ -1,7 +1,7 @@
 export type AdminReportRow = {
   id: string;
-  reporter_id: string;
-  reported_user_id: string;
+  reporter_id: string | null;
+  reported_user_id: string | null;
   status: string;
   created_at: string | number;
   reason: string;
@@ -14,8 +14,8 @@ export type AdminReportRow = {
 
 export type AdminReportResponse = {
   id: string;
-  reporterId: string;
-  reportedUserId: string;
+  reporterId: string | null;
+  reportedUserId: string | null;
   createdAt: number;
   status: string;
   reason?: string;

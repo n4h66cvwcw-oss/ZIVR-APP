@@ -610,6 +610,21 @@ test("report, block, and admin moderation", async (t) => {
     assert.equal(await queryOne(`SELECT id FROM vm_messages WHERE text = 'banned-send'`), null);
 
     await query(`DELETE FROM vm_users WHERE id = $1`, [reported.id]);
+    const reportKept = await queryOne<{ id: string; reporter_id: string | null; reported_user_id: string | null }>(
+      `SELECT id, reporter_id, reported_user_id FROM content_reports WHERE id = $1`,
+      [body.report.id],
+    );
+    assert.equal(reportKept?.id, body.report.id);
+    assert.equal(reportKept?.reporter_id, reporter.id);
+    assert.equal(reportKept?.reported_user_id, null);
+    await query(`DELETE FROM vm_users WHERE id = $1`, [reporter.id]);
+    const reportAfterReporter = await queryOne<{ id: string; reporter_id: string | null; reason: string }>(
+      `SELECT id, reporter_id, reason FROM content_reports WHERE id = $1`,
+      [body.report.id],
+    );
+    assert.equal(reportAfterReporter?.id, body.report.id);
+    assert.equal(reportAfterReporter?.reporter_id, null);
+    assert.equal(reportAfterReporter?.reason, "csam");
     const kept = await queryOne<{ body: string; sender_id: string; sender_user_id: string | null; message_id: string }>(
       `SELECT body, sender_id, sender_user_id, message_id FROM csam_evidence WHERE message_id = $1`,
       [message.id],
