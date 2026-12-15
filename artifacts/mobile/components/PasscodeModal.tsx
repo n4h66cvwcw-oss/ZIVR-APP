@@ -15,7 +15,7 @@ import Colors from "@/constants/colors";
 
 interface PasscodeModalProps {
   visible: boolean;
-  onSuccess: () => void;
+  onSuccess: (code: string) => void | boolean | Promise<void | boolean>;
   onCancel: () => void;
   onRemove?: () => void;
   title?: string;
@@ -57,11 +57,8 @@ export function PasscodeModal({
     }
   }, [visible]);
 
-  useEffect(() => {
-    if (code.length === 6) {
-      onSuccess();
-    }
-  }, [code]);
+  const onSuccessRef = useRef(onSuccess);
+  onSuccessRef.current = onSuccess;
 
   const shake = () => {
     setError(true);
@@ -77,6 +74,17 @@ export function PasscodeModal({
       setError(false);
     });
   };
+
+  useEffect(() => {
+    if (code.length !== 6) return;
+    let cancelled = false;
+    void Promise.resolve(onSuccessRef.current(code)).then((accepted) => {
+      if (!cancelled && accepted === false) shake();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [code]);
 
   const handleDigit = (d: string) => {
     if (d === "⌫") {
