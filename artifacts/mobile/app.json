@@ -3,7 +3,7 @@
     "name": "ZIVR",
     "slug": "mobile",
     "version": "1.0.0",
-    "buildNumber": "3",
+    "buildNumber": "4",
     "runtimeVersion": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -21,12 +21,12 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.zivr.app",
-      "buildNumber": "3",
+      "buildNumber": "4",
       "infoPlist": {
         "NSCameraUsageDescription": "ZIVR uses your camera to take secure pictures to send in chats.",
         "NSPhotoLibraryUsageDescription": "ZIVR accesses your photo library to share images in messages.",
         "NSPhotoLibraryAddUsageDescription": "ZIVR saves received photos to your library.",
-        "NSMicrophoneUsageDescription": "ZIVR uses your microphone for voice messages and voice/video calls.",
+        "NSMicrophoneUsageDescription": "ZIVR uses your microphone to record voice messages.",
         "NSContactsUsageDescription": "ZIVR uses your contacts to find friends who are already on the app and to invite others.",
         "NSFaceIDUsageDescription": "ZIVR uses Face ID to unlock passcode-protected chats.",
         "UIBackgroundModes": ["audio", "fetch", "remote-notification"],
@@ -41,7 +41,7 @@
     },
     "android": {
       "package": "com.zivr.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",
         "backgroundColor": "#0A0E1A"
@@ -87,7 +87,7 @@
         "expo-camera",
         {
           "cameraPermission": "ZIVR uses your camera to take secure pictures to send in chats.",
-          "microphonePermission": "ZIVR uses your microphone for voice messages and calls."
+          "microphonePermission": "ZIVR uses your microphone to record voice messages."
         }
       ],
       [
