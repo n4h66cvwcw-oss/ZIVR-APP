@@ -41,12 +41,22 @@ export const AI_GRADIENTS: AiGradientPreset[] = [
   { id: 18, name: "Golden Hour",  colors: ["#f6d365", "#fda085", "#ffeaa7"] },
   { id: 19, name: "Nebula",       colors: ["#43008c", "#7900d4", "#a17fe0"] },
   { id: 20, name: "Arctic",       colors: ["#cfd9df", "#e2ebf0", "#a8c0ff"] },
-  { id: 21, name: "Emerald City", colors: ["#11998e", "#38ef7d", "#00b09b"] },
-  { id: 22, name: "Crimson Tide", colors: ["#642b73", "#c6426e", "#93291e"] },
+  { id: 21, name: "Emerald Mist", colors: ["#11998e", "#38ef7d", "#00b09b"] },
+  { id: 22, name: "Crimson Glow", colors: ["#642b73", "#c6426e", "#93291e"] },
   { id: 23, name: "Prism",        colors: ["#f72585", "#7209b7", "#3a0ca3", "#4361ee"] },
   { id: 24, name: "Dusk",         colors: ["#2d3561", "#c05c7e", "#f3826f"] },
   { id: 25, name: "Obsidian",     colors: ["#0d0d0d", "#434343", "#0d0d0d"] },
 ];
+
+/** Names that may already be saved on a device. Never show the old string. */
+const GRADIENT_NAME_ALIASES: Record<string, string> = {
+  "Crimson Tide": "Crimson Glow",
+  "Emerald City": "Emerald Mist",
+};
+
+export function displayGradientName(name: string): string {
+  return GRADIENT_NAME_ALIASES[name] ?? name;
+}
 
 export type ProfileSettings = {
   displayName: string;

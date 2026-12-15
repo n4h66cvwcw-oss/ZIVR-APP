@@ -15,6 +15,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCall } from "@/context/CallContext";
+import { CALLS_ENABLED } from "@/utils/call-features";
 import { Avatar } from "@/components/Avatar";
 
 const { width, height } = Dimensions.get("window");
@@ -182,8 +183,14 @@ export default function CallScreen() {
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
+    if (!CALLS_ENABLED) {
+      router.back();
+      return;
+    }
     Animated.timing(fadeAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
   }, []);
+
+  if (!CALLS_ENABLED) return null;
 
   const handleEnd = async () => {
     await endCall();

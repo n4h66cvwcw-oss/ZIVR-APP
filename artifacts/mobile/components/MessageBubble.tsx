@@ -21,6 +21,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Colors from "@/constants/colors";
+import { CALLS_ENABLED } from "@/utils/call-features";
 import type { AudioAttachment, ImageAttachment, Message, MessageFormatting, MusicAttachment } from "@/context/MessagingContext";
 import type { SkinTheme } from "@/context/SkinContext";
 import { useRecentClips } from "@/hooks/useRecentClips";
@@ -730,6 +731,8 @@ function CallActionBar({
     outputRange: [-8, 0],
   });
 
+  if (!CALLS_ENABLED) return null;
+
   return (
     <Animated.View
       style={[
@@ -812,7 +815,7 @@ export function MessageBubble({
   const bubbleScale = useRef(new Animated.Value(0.9)).current;
   const bubbleOpacity = useRef(new Animated.Value(0)).current;
 
-  const hasCallHandlers = !isMine && (onVoiceCall || onVideoCall);
+  const hasCallHandlers = CALLS_ENABLED && !isMine && (onVoiceCall || onVideoCall);
   const hasText = !!(message.text && message.text.trim().length > 0);
 
   const sd = message.selfDestruct;

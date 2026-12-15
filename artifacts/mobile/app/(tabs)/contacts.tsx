@@ -1,3 +1,4 @@
+import { CALLS_ENABLED } from "@/utils/call-features";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
@@ -405,20 +406,20 @@ function ContactRow({
         ) : null}
       </View>
       <View style={styles.contactActions}>
-        <Pressable
+        {CALLS_ENABLED && <Pressable
           onPress={onVideoCall}
           hitSlop={8}
           style={[styles.callBtn, { backgroundColor: colors.primary + "15" }]}
         >
           <Ionicons name="videocam" size={18} color={colors.primary} />
-        </Pressable>
-        <Pressable
+        </Pressable>}
+        {CALLS_ENABLED && <Pressable
           onPress={onVoiceCall}
           hitSlop={8}
           style={[styles.callBtn, { backgroundColor: "#30D158" + "20" }]}
         >
           <Ionicons name="call" size={18} color="#30D158" />
-        </Pressable>
+        </Pressable>}
         <Pressable
           onPress={onPress}
           style={[styles.messageBtn, { backgroundColor: colors.primary }]}
@@ -644,7 +645,6 @@ export default function ContactsScreen() {
       const result = await createServerDirectChat({
         id: contact.id,
         displayName: contact.name,
-        phone: contact.phone,
         avatar: contact.avatar,
         statusMessage: contact.status,
         isOnline: contact.isOnline,
@@ -774,14 +774,14 @@ export default function ContactsScreen() {
                   }
                 }}
                 onGroupPress={() => setGroupModalContact(item)}
-                onVoiceCall={() => {
+                onVoiceCall={CALLS_ENABLED ? () => {
                   startCall(item.id, item.name, "voice");
                   router.push({ pathname: "/call/[id]", params: { id: item.id, name: item.name, type: "voice" } });
-                }}
-                onVideoCall={() => {
+                } : undefined}
+                onVideoCall={CALLS_ENABLED ? () => {
                   startCall(item.id, item.name, "video");
                   router.push({ pathname: "/call/[id]", params: { id: item.id, name: item.name, type: "video" } });
-                }}
+                } : undefined}
               />
             </>
           );

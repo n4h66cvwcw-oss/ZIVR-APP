@@ -583,7 +583,7 @@ export default function ChatSettingsScreen() {
         <SettingRow
           icon="document-outline"
           label={exporting ? "Generating PDF..." : "Export to PDF"}
-          subtitle={selectedMessageIds.length > 0 ? `${selectedMessageIds.length} selected message${selectedMessageIds.length === 1 ? "" : "s"} ready to export` : "Choose scope, style, and optional AI appendix"}
+          subtitle={selectedMessageIds.length > 0 ? `${selectedMessageIds.length} selected message${selectedMessageIds.length === 1 ? "" : "s"} ready to export` : "Choose scope and style"}
           colors={colors}
           onPress={openPdfExportOptions}
           disabled={exporting}
@@ -681,14 +681,6 @@ export default function ChatSettingsScreen() {
 
         {TRANSLATE_AI_ENABLED && !hideChatAi && <SectionHeader title="Auto-Translate" colors={colors} />}
 
-        {!TRANSLATE_AI_ENABLED && (
-          <>
-            <SectionHeader title="Auto-Translate" colors={colors} />
-            <Text style={{ color: colors.textSecondary, fontSize: 14, paddingHorizontal: 16, paddingBottom: 12 }}>
-              Translation isn't available in the beta.
-            </Text>
-          </>
-        )}
 
         {TRANSLATE_AI_ENABLED && !hideChatAi && <SettingRow
           icon="language-outline"
@@ -1116,12 +1108,10 @@ export default function ChatSettingsScreen() {
               )}
             </View>
 
-            <Text style={[styles.pdfSectionTitle, { color: colors.textTertiary }]}>OPTIONAL AI APPENDIX</Text>
-            {!EXPORT_AI_SUMMARY_ENABLED ? (
-              <Text style={{ color: colors.textSecondary, fontSize: 14, paddingHorizontal: 4, paddingBottom: 12 }}>
-                An AI summary isn't available in the beta.
-              </Text>
-            ) : (
+            {EXPORT_AI_SUMMARY_ENABLED && (
+              <Text style={[styles.pdfSectionTitle, { color: colors.textTertiary }]}>OPTIONAL AI APPENDIX</Text>
+            )}
+            {!EXPORT_AI_SUMMARY_ENABLED ? null : (
             <View style={[styles.pdfCard, { backgroundColor: colors.surface }]}>
               <PdfOption label="None" subtitle="Export messages only" selected={pdfAppendix === "none"} colors={colors} onPress={() => setPdfAppendix("none")} />
               <PdfOption label="Summary" subtitle="Add a concise AI-generated overview" selected={pdfAppendix === "summary"} colors={colors} onPress={() => setPdfAppendix("summary")} />

@@ -157,7 +157,7 @@ export default function SkinStoreScreen() {
       )}
 
       <View style={[styles.tabRow, { borderBottomColor: colors.border }]}>
-        {(["store", "ai-lab", "my-skins"] as Tab[]).map((t) => (
+        {(["store", ...(SKIN_AI_ENABLED ? ["ai-lab" as const] : []), "my-skins"] as Tab[]).map((t) => (
           <Pressable
             key={t}
             onPress={() => setTab(t)}
@@ -347,17 +347,17 @@ function StoreTab({
                 end={{ x: 1, y: 0 }}
               >
                 <Text style={[styles.sampleBubbleText, { color: featured.textOnSent }]}>
-                  Home run 🔥
+                  Grand slam 🔥
                 </Text>
               </LinearGradient>
               <View style={[styles.sampleBubbleReceived, { backgroundColor: featured.receivedBubble }]}>
                 <Text style={[styles.sampleBubbleText, { color: featured.textOnReceived }]}>
-                  GOAT ⚾
+                  Nice swing ⚾
                 </Text>
               </View>
             </View>
             <View style={[styles.freeBadge, { backgroundColor: "#32D74B" }]}>
-              <Text style={styles.freeBadgeText}>FREE · AI Generated</Text>
+              <Text style={styles.freeBadgeText}>FREE · Official</Text>
             </View>
           </View>
         </LinearGradient>

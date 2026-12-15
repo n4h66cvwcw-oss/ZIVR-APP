@@ -414,7 +414,7 @@ export default function OnboardingScreen() {
                   <TextInput
                     value={phone}
                     onChangeText={setPhone}
-                    placeholder="Phone number (optional)"
+                    placeholder="Optional"
                     placeholderTextColor={colors.textSecondary}
                     style={[styles.inputField, { color: colors.text }]}
                     keyboardType="phone-pad"
