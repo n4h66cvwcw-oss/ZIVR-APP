@@ -5,6 +5,7 @@ import {
   buildMissedMessageNotifications,
   type NotificationMessage,
 } from "@/utils/notification-policy";
+import { TRANSLATE_AI_ENABLED } from "@/utils/ai-features";
 import { BETA_CHAT_ID, queueFeedbackSubmission } from "@/utils/betaFeedback";
 import React, {
   createContext,
@@ -1830,7 +1831,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       // Auto-translate if the chat has a recipient language set and message is plain text
       let finalText = text;
       let wasTranslated = false;
-      if (text && chat?.recipientLanguage && !chat.hasChildMember && !audio && !image && !music) {
+      if (TRANSLATE_AI_ENABLED && text && chat?.recipientLanguage && !chat.hasChildMember && !audio && !image && !music) {
         const sourceLang = profile.primaryLanguage ?? "English";
         if (chat.recipientLanguage.toLowerCase() !== sourceLang.toLowerCase()) {
           try {

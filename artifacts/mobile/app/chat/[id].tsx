@@ -22,6 +22,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { BETA_CHAT_ID } from "@/utils/betaFeedback";
+import { SUGGEST_REPLY_AI_ENABLED } from "@/utils/ai-features";
 import { shouldHideChatAi } from "@/utils/chat-ai";
 import { useMessaging, type Message } from "@/context/MessagingContext";
 import { useServer } from "@/context/ServerContext";
@@ -620,7 +621,7 @@ export default function ChatScreen() {
                 <Ionicons name="time-outline" size={20} color={colors.primary} />
               </Pressable>
             )}
-            {!hideChatAi && <Pressable
+            {!hideChatAi && SUGGEST_REPLY_AI_ENABLED && <Pressable
               onPress={handleAiSuggest}
               hitSlop={10}
               style={[

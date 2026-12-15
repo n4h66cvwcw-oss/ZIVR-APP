@@ -18,6 +18,7 @@ import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
 import { EndpointConfigError, requireConfiguredEndpoints } from "@/utils/endpoint-config";
+import { AI_FEATURE_DISABLED_BETA, EXPORT_AI_SUMMARY_ENABLED, SUGGEST_REPLY_AI_ENABLED, TRANSLATE_AI_ENABLED } from "@/utils/ai-features";
 import { accountPolicyMessage, isAccountPolicyCode } from "@/utils/account-policy";
 import {
   SESSION_INVALID_MESSAGE,
@@ -1643,13 +1644,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const translateMessage = useCallback(
     async (text: string, targetLanguage: string, sourceLanguage?: string, chatId?: string): Promise<string> => {
+      if (!TRANSLATE_AI_ENABLED) return text;
       try {
         const res = await fetch(`${getApiBase()}/translate`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
           body: JSON.stringify({ text, targetLanguage, sourceLanguage, chatId }),
         });
-        if (!res.ok) return text;
+        if (!res.ok) {
+          const body = await res.json().catch(() => null) as { code?: string } | null;
+          if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return text;
+          return text;
+        }
         const data = await res.json() as { translatedText?: string };
         return data.translatedText ?? text;
       } catch {
@@ -1667,13 +1673,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       recipientLanguage?: string;
       chatId?: string;
     }): Promise<string> => {
+      if (!SUGGEST_REPLY_AI_ENABLED) return "";
       try {
         const res = await fetch(`${getApiBase()}/suggest-reply`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
           body: JSON.stringify(opts),
         });
-        if (!res.ok) return "";
+        if (!res.ok) {
+          const body = await res.json().catch(() => null) as { code?: string } | null;
+          if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return "";
+          return "";
+        }
         const data = await res.json() as { suggestedReply?: string };
         return data.suggestedReply ?? "";
       } catch {
@@ -1718,13 +1729,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     format: "summary" | "bullets";
     messages: Array<{ senderName?: string; text: string; timestamp?: number }>;
   }) => {
+    if (!EXPORT_AI_SUMMARY_ENABLED) return null;
     try {
       const res = await fetch(`${getApiBase()}/chat-export-summary`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
         body: JSON.stringify(opts),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return null;
+        return null;
+      }
       const data = await res.json() as { appendix?: string; sourceTruncated?: boolean };
       return data.appendix ? { appendix: data.appendix, sourceTruncated: !!data.sourceTruncated } : null;
     } catch {

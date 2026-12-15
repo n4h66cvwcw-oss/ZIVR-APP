@@ -21,6 +21,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { useSkin, type SkinTheme } from "@/context/SkinContext";
+import { SKIN_AI_ENABLED } from "@/utils/ai-features";
 import {
   VIBECOIN_PACKAGES,
   fetchProducts,
@@ -408,6 +409,7 @@ function AiLabTab({
 
   return (
     <View style={{ paddingBottom: 40 }}>
+      {SKIN_AI_ENABLED && (
       <LinearGradient
         colors={["#BF5AF222", "#0A84FF11"]}
         style={styles.aiLabHeader}
@@ -419,7 +421,13 @@ function AiLabTab({
           for you. Free to generate, free to keep.
         </Text>
       </LinearGradient>
+      )}
 
+      {!SKIN_AI_ENABLED ? (
+        <Text style={[styles.aiLabDesc, { color: colors.textSecondary, paddingHorizontal: 20, paddingTop: 8 }]}>
+          AI skin generation isn't available in the beta.
+        </Text>
+      ) : (
       <View style={styles.aiInputSection}>
         <View
           style={[
@@ -487,11 +495,12 @@ function AiLabTab({
           </View>
         )}
       </View>
+      )}
 
-      <View style={styles.sectionHeader}>
+      {SKIN_AI_ENABLED && <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>💡 Try These</Text>
-      </View>
-      <ScrollView
+      </View>}
+      {SKIN_AI_ENABLED && <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 4 }}
@@ -508,7 +517,7 @@ function AiLabTab({
             <Text style={[styles.exampleChipText, { color: colors.text }]}>{ex}</Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </ScrollView>}
 
       {aiSkins.length > 0 && (
         <>

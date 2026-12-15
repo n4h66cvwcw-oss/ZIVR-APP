@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getAuthHeaders } from "@/context/ServerContext";
+import { AI_FEATURE_DISABLED_BETA, SKIN_AI_ENABLED } from "@/utils/ai-features";
 import { configuredEndpoints } from "@/utils/endpoint-config";
 import React, {
   createContext,
@@ -301,6 +302,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   }, [coinBalance]);
 
   const generateSkin = useCallback(async (prompt: string): Promise<SkinTheme | null> => {
+    if (!SKIN_AI_ENABLED) return null;
     setIsGenerating(true);
     setGenerationError(null);
     try {
@@ -321,7 +323,11 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify({ prompt }),
       });
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return null;
+        throw new Error(`HTTP ${res.status}`);
+      }
 
       const data = (await res.json()) as { skin: SkinTheme };
       const newSkin: SkinTheme = {

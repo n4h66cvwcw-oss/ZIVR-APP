@@ -25,6 +25,7 @@ import Colors from "@/constants/colors";
 import { useMessaging, type PdfExportAppendix, type PdfExportMessage, type PdfExportStyle } from "@/context/MessagingContext";
 import { useProfile } from "@/context/ProfileContext";
 import { useServer } from "@/context/ServerContext";
+import { EXPORT_AI_SUMMARY_ENABLED, TRANSLATE_AI_ENABLED } from "@/utils/ai-features";
 import { shouldHideChatAi } from "@/utils/chat-ai";
 import { PasscodeModal } from "@/components/PasscodeModal";
 import { EmojiPickerModal } from "@/components/EmojiPickerModal";
@@ -402,7 +403,7 @@ export default function ChatSettingsScreen() {
       const messagesForAi = messagesForAppendix.filter((message) => !excludedMessageIds.has(message.id));
       let appendix: PdfExportAppendix | undefined;
       let appendixUnavailable = false;
-      if (pdfAppendix !== "none" && !hideChatAi) {
+      if (EXPORT_AI_SUMMARY_ENABLED && pdfAppendix !== "none" && !hideChatAi) {
         const aiResult = await summarizeChatForExport({
           chatName: showParticipantNames ? chat.name : "Private conversation",
           chatId: chat.id,
@@ -674,9 +675,18 @@ export default function ChatSettingsScreen() {
           onPress={() => setShowTypingEmojiPicker(true)}
         />
 
-        {!hideChatAi && <SectionHeader title="Auto-Translate" colors={colors} />}
+        {TRANSLATE_AI_ENABLED && !hideChatAi && <SectionHeader title="Auto-Translate" colors={colors} />}
 
-        {!hideChatAi && <SettingRow
+        {!TRANSLATE_AI_ENABLED && (
+          <>
+            <SectionHeader title="Auto-Translate" colors={colors} />
+            <Text style={{ color: colors.textSecondary, fontSize: 14, paddingHorizontal: 16, paddingBottom: 12 }}>
+              Translation isn't available in the beta.
+            </Text>
+          </>
+        )}
+
+        {TRANSLATE_AI_ENABLED && !hideChatAi && <SettingRow
           icon="language-outline"
           label="Recipient's Language"
           subtitle={
@@ -688,7 +698,7 @@ export default function ChatSettingsScreen() {
           onPress={() => setShowTranslatePicker(true)}
         />}
 
-        {!hideChatAi && recipientLang && (
+        {TRANSLATE_AI_ENABLED && !hideChatAi && recipientLang && (
           <SettingRow
             icon="close-circle-outline"
             label="Disable Auto-Translate"
@@ -1066,13 +1076,20 @@ export default function ChatSettingsScreen() {
             </View>
 
             <Text style={[styles.pdfSectionTitle, { color: colors.textTertiary }]}>OPTIONAL AI APPENDIX</Text>
+            {!EXPORT_AI_SUMMARY_ENABLED ? (
+              <Text style={{ color: colors.textSecondary, fontSize: 14, paddingHorizontal: 4, paddingBottom: 12 }}>
+                An AI summary isn't available in the beta.
+              </Text>
+            ) : (
             <View style={[styles.pdfCard, { backgroundColor: colors.surface }]}>
               <PdfOption label="None" subtitle="Export messages only" selected={pdfAppendix === "none"} colors={colors} onPress={() => setPdfAppendix("none")} />
               <PdfOption label="Summary" subtitle="Add a concise AI-generated overview" selected={pdfAppendix === "summary"} colors={colors} onPress={() => setPdfAppendix("summary")} />
               <PdfOption label="Key points" subtitle="Add AI-generated bullet points" selected={pdfAppendix === "bullets"} colors={colors} onPress={() => setPdfAppendix("bullets")} />
             </View>
 
-            {pdfAppendix !== "none" && (
+            )}
+
+            {EXPORT_AI_SUMMARY_ENABLED && pdfAppendix !== "none" && (
               <Pressable
                 style={[styles.aiConsent, { backgroundColor: colors.primary + "10", borderColor: colors.primary + "35" }]}
                 onPress={() => setAiExportConsent((value) => !value)}
