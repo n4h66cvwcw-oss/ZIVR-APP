@@ -404,7 +404,7 @@ function AiLabTab({
 }) {
   const examples = [
     "Neon concert lights",
-    "Basketball blue and gold",
+    "Hardwood court under the lights",
     "Cherry Blossom Japan",
     "Cyberpunk Night City",
     "Retro basketball court",
