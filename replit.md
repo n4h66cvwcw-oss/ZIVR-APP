@@ -7,13 +7,13 @@ ZIVR is a feature-rich iOS-style messaging app with unique innovations:
 3. **Skin Store** — 3-tab (Store/AI Lab/My Skins) with ZivCoin purchases, AI-generated skins, gradient chat/bubble theming
 
 ### Key Features
-- Optional on-device lock (CryptoJS AES) for message text in local storage. It does not cover messages stored on the server.
+- Optional per-chat lock on this device. Locked message text is kept in expo-secure-store (iOS Keychain / Android Keystore, WHEN_UNLOCKED_THIS_DEVICE_ONLY). The passcode check is a SHA-256 of the passcode plus a salt via expo-crypto, with no key stretching. Randomness comes from OS getRandomValues. The app bundles no cipher of its own. Messages stored on the server are the server copy and are not covered by the lock.
 - Per-chat passcode lock (4-6 digit PIN) with hint and recovery email option
-- Encrypted chats show no message preview on the main list ("🔐 Encrypted message")
+- A chat locked on this device shows "Locked on this device" in place of the message preview
 - Export any chat thread to PDF (expo-print + expo-sharing) with full dates/times
 - Advanced search: keyword, exact date, date range, time range, by sender — with highlighted results
 - Multiple organize modes: Most Recent, Unread First, Alphabetical, Oldest First, Pinned First
-- Filter tabs: All, Unread, Direct, Groups, Pinned, Encrypted
+- Filter tabs: All, Unread, Direct, Groups, Pinned, Locked
 - Home screen widget configuration UI (Small/Medium/Large, up to 4 chat shortcuts) — **NOTE: True iOS home screen widgets require a native Swift/SwiftUI WidgetKit extension and a custom Expo config plugin. This cannot be implemented in JavaScript alone. The current widget-settings.tsx is a placeholder UI only and does NOT register any real iOS widget. Completing this feature requires native iOS development outside of Replit.**
 - Beta Feedback pinned thread (`zivr-beta-feedback`) — messages stored in AsyncStorage queue (`@zivr_beta_feedback_queue`); email forwarding pathway is fully stubbed in `utils/betaFeedback.ts` — set `BETA_FEEDBACK_EMAIL` and add `POST /api/beta-feedback` route to activate
 - Swipe-to-pin, swipe-to-mute, swipe-to-delete, swipe to Chat Settings
@@ -35,7 +35,7 @@ ZIVR is a feature-rich iOS-style messaging app with unique innovations:
 - **Profile → Language & Translation** — user sets their primary language (30 languages); stored as `primaryLanguage` ISO code in `ProfileContext` + `preferred_language` column in `vm_users`
 - **Chat Settings → Auto-Translate** — per-chat `recipientLanguage` setting; when set, every plain-text message you send is translated to that language before delivery; `recipientLanguage` stored on the `Chat` type and persisted in AsyncStorage
 - **Translation badge** — sent messages show a subtle `🌐 Translated to X` tag inside the bubble (only on sender's side)
-- **Graceful fallback** — if translation fails, original text sends silently; encryption and audio/image/music messages bypass translation
+- **Graceful fallback** — if translation fails, the original text is sent. Audio, image, and music messages are not translated. A device lock does not cover the server copy of a message.
 - `artifacts/mobile/utils/languages.ts` — shared list of 30 languages with ISO code, English name, native name, flag emoji
 
 ### Real-Time Backend (NEW)
@@ -50,11 +50,11 @@ ZIVR is a feature-rich iOS-style messaging app with unique innovations:
 
 ### Architecture
 - `artifacts/mobile/context/ServerContext.tsx` — socket connection, server user registration, user search, real-time events
-- `artifacts/mobile/context/MessagingContext.tsx` — all state, AsyncStorage persistence, encryption, search, PDF gen, socket integration
-- `artifacts/mobile/utils/crypto.ts` — AES encrypt/decrypt, PBKDF2, SHA-256 via crypto-js
+- `artifacts/mobile/context/MessagingContext.tsx` — chat state, AsyncStorage persistence, the on-device lock, search, PDF export, socket integration
+- `artifacts/mobile/utils/crypto.ts` — optional per-chat lock on this device. Locked text is stored with expo-secure-store (iOS Keychain / Android Keystore, WHEN_UNLOCKED_THIS_DEVICE_ONLY). The passcode check is SHA-256 of passcode plus salt via expo-crypto, with no key stretching. Randomness is OS getRandomValues. The app bundles no cipher of its own.
 - `artifacts/mobile/app/(tabs)/index.tsx` — main chats screen with all filter/sort/organize features
 - `artifacts/mobile/app/search.tsx` — advanced multi-mode search screen
-- `artifacts/mobile/app/chat-settings/[id].tsx` — encryption toggle, passcode, PDF export, delete
+- `artifacts/mobile/app/chat-settings/[id].tsx` — on-device lock, passcode, PDF export, delete
 - `artifacts/mobile/app/widget-settings.tsx` — home screen widget configuration
 - `artifacts/mobile/components/PasscodeModal.tsx` — 6-dot PIN entry with shake animation and hint/recovery
 - `artifacts/mobile/components/MessageBubble.tsx` — message with audio player (expo-audio)
@@ -62,7 +62,7 @@ ZIVR is a feature-rich iOS-style messaging app with unique innovations:
 
 ### Key packages
 - expo-audio ~1.1.1 (replaces deprecated expo-av)
-- crypto-js (AES encryption)
+- expo-crypto (OS digests and getRandomValues) and expo-secure-store (iOS Keychain / Android Keystore)
 - expo-print ~15.0.8 (PDF generation)
 - expo-mail-composer ~15.0.8 (recovery email)
 - expo-sharing (share PDF files)
