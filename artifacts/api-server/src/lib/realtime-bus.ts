@@ -16,8 +16,9 @@ import { Client } from "pg";
 import type { Server as SocketServer } from "socket.io";
 import { query, queryOne } from "./db";
 import { serializedMessageFromRow, type MessageMedia } from "./message-content";
-import { PUSH_TOKENS_FOR_CHAT_SQL, foregroundUserIds, selectPushTokens } from "./presence-push";
 import { blockerIdsAmong } from "./blocks";
+import { isFrozenChild } from "./child-accounts";
+import { foregroundUserIds, selectPushTokens } from "./presence-push";
 
 export const REALTIME_CHANNEL = "zivr_realtime";
 export const INSTANCE_ID = randomUUID();
@@ -311,11 +312,27 @@ export async function resetOnlinePresence(): Promise<void> {
  * message is never dropped just because fan-out is unproven.
  */
 export async function pushTokensForChat(chatId: string, senderId: string, now = Date.now()): Promise<string[]> {
-  const rows = await query<{ push_token: string | null; is_online: boolean | null; last_seen: string | number | null }>(
-    PUSH_TOKENS_FOR_CHAT_SQL,
+  const rows = await query<{
+    push_token: string | null;
+    is_online: boolean | null;
+    last_seen: string | number | null;
+    account_type: string | null;
+    supervised: boolean;
+  }>(
+    `SELECT u.push_token, u.is_online, u.last_seen, u.account_type,
+            EXISTS (SELECT 1 FROM vm_parent_child pc WHERE pc.child_id = u.id) AS supervised
+       FROM vm_chat_members cm
+       JOIN vm_users u ON u.id = cm.user_id
+      WHERE cm.chat_id = $1 AND cm.user_id != $2
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+           WHERE b.blocker_id = u.id AND b.blocked_id = $2
+        )`,
     [chatId, senderId],
   );
-  return selectPushTokens(rows.map((row) => ({
+  // Same membership filter as PUSH_TOKENS_FOR_CHAT_SQL (no presence predicate).
+  // Frozen children are left out so the push is not delivered to them.
+  return selectPushTokens(rows.filter((row) => !isFrozenChild(row)).map((row) => ({
     pushToken: row.push_token,
     isOnline: row.is_online === true,
     lastSeen: lastSeenMs(row.last_seen),

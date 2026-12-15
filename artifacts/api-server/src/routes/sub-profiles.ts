@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { rejectFrozenChild } from "../lib/child-accounts";
 import { getAuthUserId } from "../lib/auth";
 import { sendFailure } from "../lib/agent-http";
 import {
@@ -19,6 +20,7 @@ import {
 } from "../lib/agent-delivery";
 
 const router = Router();
+router.use(rejectFrozenChild);
 
 async function ownerId(req: Parameters<typeof getAuthUserId>[0]): Promise<string | null> {
   return await getAuthUserId(req);

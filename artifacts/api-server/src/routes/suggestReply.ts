@@ -1,13 +1,8 @@
 import { Router } from "express";
-import Anthropic from "@anthropic-ai/sdk";
+import { anthropicClient, childContentAiAllowed } from "../lib/ai-gate";
 import { logger } from "../lib/logger";
 
 const router = Router();
-
-const anthropic = new Anthropic({
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"] ?? "placeholder",
-});
 
 type MessageContext = {
   sender: "me" | "them";
@@ -26,6 +21,11 @@ router.post("/suggest-reply", async (req, res) => {
 
   if (!messages?.length) {
     res.status(400).json({ error: "messages array is required" });
+    return;
+  }
+
+  if (!childContentAiAllowed()) {
+    res.json({ suggestedReply: "" });
     return;
   }
 
@@ -56,6 +56,7 @@ ${transcript}
 Write a single, natural, concise reply from ${meLabel}'s perspective.${langNote} Match the tone and style of the conversation. Return ONLY the reply text — no quotes, no preamble, no explanation.`;
 
   try {
+    const anthropic = anthropicClient();
     const message = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 512,
@@ -63,7 +64,7 @@ Write a single, natural, concise reply from ${meLabel}'s perspective.${langNote}
     });
 
     const block = message.content[0];
-    const suggestedReply = block.type === "text" ? block.text.trim() : "";
+    const suggestedReply = block?.type === "text" ? (block.text ?? "").trim() : "";
     res.json({ suggestedReply });
   } catch (err) {
     logger.error(err, "Suggest reply failed");

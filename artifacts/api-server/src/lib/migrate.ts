@@ -171,6 +171,14 @@ export async function migrate(): Promise<void> {
     ADD COLUMN IF NOT EXISTS account_type TEXT DEFAULT 'standard'
   `);
 
+  // External beta signup must record an explicit 13+ confirmation.
+  // Null means the row predates this column. Existing rows are not backfilled
+  // and are not deleted.
+  await query(`
+    ALTER TABLE vm_users
+    ADD COLUMN IF NOT EXISTS age_confirmed_13_plus_at BIGINT
+  `);
+
   // Child accounts never self-claim tokens: their credential is recovered only
   // through the authenticated parent route, so close the public claim window.
   await query(`

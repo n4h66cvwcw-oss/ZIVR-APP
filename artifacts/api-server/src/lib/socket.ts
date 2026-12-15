@@ -3,6 +3,7 @@ import { Server as SocketServer, Socket } from "socket.io";
 import { query, queryOne } from "./db";
 import { messagePushData, sendExpoPush } from "./push";
 import { userStillExists, verifyToken } from "./auth";
+import { ACCOUNT_FROZEN, ACCOUNT_FROZEN_MESSAGE, frozenMessagingBlock, isFrozenChild, loadFreezeSubject } from "./child-accounts";
 import { USER_AWAY_EVENT, accountIsOnline, readSocketPresence } from "./presence-push";
 import { fanoutEvent, fanoutMessage, pushTokensForChat, startRealtimeBus } from "./realtime-bus";
 import {
@@ -23,7 +24,7 @@ import {
 import { deliverSubProfileMessage, noteHumanCiphertext, notifyChatAgents, rejectAgentMemberSend } from "./agent-delivery";
 import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "./blocks";
 import { accountDisabledReason, isUserBanned } from "./moderation";
-import Anthropic from "@anthropic-ai/sdk";
+import { anthropicClient, childContentAiAllowed } from "./ai-gate";
 
 let ioInstance: SocketServer | null = null;
 
@@ -31,11 +32,6 @@ let ioInstance: SocketServer | null = null;
 export function getIO(): SocketServer | null {
   return ioInstance;
 }
-
-const anthropic = new Anthropic({
-  apiKey: process.env["AI_INTEGRATIONS_ANTHROPIC_API_KEY"],
-  baseURL: process.env["AI_INTEGRATIONS_ANTHROPIC_BASE_URL"],
-});
 
 const CONTENT_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -100,6 +96,8 @@ export async function checkContentForChild(
 ): Promise<void> {
   try {
     if (!text || text.length < 3) return;
+    // Beta default and a missing key both stop here. No other provider is tried.
+    if (!childContentAiAllowed()) return;
 
     // Find all child members of this chat (including sender if they're a child)
     const childMembers = await query<{ userId: string }>(
@@ -127,13 +125,15 @@ Message: "${text}"
 Respond with JSON only (no markdown): { "flagged": true/false, "severity": "low"|"medium"|"high", "reason": "brief explanation or null" }
 Only flag if genuinely concerning. Normal conversation should not be flagged.`;
 
+    const anthropic = anthropicClient();
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 150,
       messages: [{ role: "user", content: prompt }],
     });
 
-    const raw = response.content[0].type === "text" ? response.content[0].text.trim() : "";
+    const block = response.content[0];
+    const raw = block?.type === "text" ? (block.text ?? "").trim() : "";
     const parsed = JSON.parse(raw) as { flagged: boolean; severity: string; reason: string | null };
 
     if (!parsed.flagged) return;
@@ -358,6 +358,15 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
       const tokenUserId = verifyToken(socket.handshake.auth?.["token"] as string | undefined);
       // The HMAC still verifies after the account row is deleted.
       const accountLive = tokenUserId ? await userStillExists(tokenUserId).catch(() => false) : false;
+      if (tokenUserId && tokenUserId === userId && accountLive) {
+        const subject = await loadFreezeSubject(tokenUserId).catch(() => null);
+        if (isFrozenChild(subject)) {
+          currentUserId = null;
+          socket.emit("error", { message: ACCOUNT_FROZEN_MESSAGE, code: ACCOUNT_FROZEN });
+          socket.disconnect(true);
+          return;
+        }
+      }
       if (!tokenUserId || tokenUserId !== userId || !accountLive) {
         // A connection that was previously joined must not retain its old
         // identity after a forged re-join attempt.
@@ -726,6 +735,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         const agentGate = await rejectAgentMemberSend(senderId);
         if (!agentGate.ok) {
           acknowledge?.({ ok: false, error: agentGate.error, status: agentGate.code });
+          return;
+        }
+        const freeze = await frozenMessagingBlock(chatId, senderId);
+        if (freeze) {
+          acknowledge?.({ ok: false, error: freeze.error, status: freeze.code });
+          socket.emit("error", { message: freeze.error, code: freeze.code });
           return;
         }
         const prepared = prepareOutgoingMessage({ text, type, media });

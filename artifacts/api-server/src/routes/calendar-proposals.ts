@@ -1,9 +1,11 @@
 import { Router } from "express";
+import { rejectFrozenChild } from "../lib/child-accounts";
 import { getAuthUserId } from "../lib/auth";
 import { sendFailure } from "../lib/agent-http";
 import { respondToCalendarProposal } from "../lib/agent-delivery";
 
 const router = Router();
+router.use(rejectFrozenChild);
 
 /**
  * Owner or chat-admin Yes/No for a slot card.

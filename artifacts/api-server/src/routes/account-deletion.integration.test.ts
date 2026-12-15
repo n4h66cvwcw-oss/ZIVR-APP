@@ -5,6 +5,10 @@ import test from "node:test";
 import { Pool } from "pg";
 
 process.env["SESSION_SECRET"] ??= "account-deletion-test-secret";
+// Child sign-in freeze is off here so this suite can use child fixtures.
+// Deleting those children is still refused. The freeze itself is
+// child-accounts.integration.test.ts, which leaves the flag unset.
+process.env["CHILD_ACCOUNTS_ENABLED"] = "true";
 
 const runId = `ad-${crypto.randomUUID().slice(0, 8)}`;
 const schemaName = `account_deletion_${crypto.randomUUID().replaceAll("-", "")}`;

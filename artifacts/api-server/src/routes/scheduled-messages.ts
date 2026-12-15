@@ -1,6 +1,7 @@
 import { Router } from "express";
 import pool, { query, queryOne } from "../lib/db";
 import { getAuthUserId } from "../lib/auth";
+import { frozenMessagingBlock } from "../lib/child-accounts";
 import { checkContentForChild } from "../lib/socket";
 import { fanoutMessage, pushTokensForChat } from "../lib/realtime-bus";
 import { messagePushData, sendExpoPush } from "../lib/push";
@@ -106,6 +107,8 @@ async function getChatPermission(chatId: string, senderId: string) {
     [chatId, senderId],
   );
   if (!chat) return { allowed: false as const, status: 404, error: "Chat not found or sender is not a member" };
+  const freeze = await frozenMessagingBlock(chatId, senderId);
+  if (freeze) return { allowed: false as const, status: 403, error: freeze.error, code: freeze.code };
 
   const members = await query<{ user_id: string }>(
     `SELECT user_id FROM vm_chat_members WHERE chat_id = $1`,
@@ -165,7 +168,13 @@ router.post("/", async (req, res) => {
   const input = parseInput(req.body);
   if ("error" in input) return res.status(400).json({ error: input.error });
   const permission = await getChatPermission(input.chatId!, senderId);
-  if (!permission.allowed) return res.status(permission.status).json({ error: permission.error });
+  if (!permission.allowed) {
+    const code = "code" in permission ? permission.code : undefined;
+    return res.status(permission.status).json({
+      error: permission.error,
+      ...(code ? { code } : {}),
+    });
+  }
 
   const now = Date.now();
   const row = await queryOne<ScheduledRow>(

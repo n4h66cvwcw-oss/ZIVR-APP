@@ -19,6 +19,10 @@ type Scheduled = {
   failure_reason: string | null;
 };
 
+// Parental-approval cases use a live child account. The beta freeze is covered
+// by test:child-accounts, which leaves this flag unset.
+process.env["CHILD_ACCOUNTS_ENABLED"] = "true";
+
 const runId = `sm-${crypto.randomUUID().slice(0, 8)}`;
 const schemaName = `scheduled_test_${crypto.randomUUID().replaceAll("-", "")}`;
 const originalDatabaseUrl = process.env["DATABASE_URL"];

@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { rejectFrozenChild } from "../lib/child-accounts";
 import healthRouter from "./health";
 import skinsRouter from "./skins";
 import usersRecoverEmailRouter from "./users-recover-email";
@@ -20,6 +21,7 @@ import adminRouter from "./admin";
 
 const router: IRouter = Router();
 
+router.use(rejectFrozenChild);
 router.use(healthRouter);
 router.use("/skins", skinsRouter);
 router.use("/users", usersRecoverEmailRouter);
