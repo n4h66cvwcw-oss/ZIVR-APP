@@ -11,7 +11,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { migrateSkinIds, resolveSkinId } from "@/utils/skin-id";
+import { displaySkinName, migrateSkinIds, resolveSkinId } from "@/utils/skin-id";
 
 export type BubbleShape = "rounded" | "pill" | "sharp";
 
@@ -133,7 +133,7 @@ export const OFFICIAL_SKINS: SkinTheme[] = [
   },
   {
     id: "gold-rush",
-    name: "Gold Rush",
+    name: "Sunset Gold",
     description: "Premium gold and champagne. Because you deserve the best.",
     emoji: "🏆",
     price: 299,
@@ -309,7 +309,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
         ),
       ]);
 
-      return { success: true, message: `${skin.name} unlocked!` };
+      return { success: true, message: `${displaySkinName(skin.name)} unlocked!` };
     },
     [ownedIds, coinBalance]
   );

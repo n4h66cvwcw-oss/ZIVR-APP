@@ -316,7 +316,7 @@ const SEED_BROADCAST_ID = "seed-rcv-broadcast-1";
 
 const SEED_RECEIVED_GROUP: CheckInGroup = {
   id: SEED_GROUP_ID,
-  name: "Weekend Warriors",
+  name: "Weekend Crew",
   memberIds: ["me", "c2", "c3", "c4"],
   createdAt: NOW - 86400000,
   anonymous: false,
@@ -1887,7 +1887,6 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const contact: Contact = {
         id: serverUser.id,
         name: serverUser.displayName,
-        phone: serverUser.phone,
         avatar: serverUser.avatar,
         status: serverUser.statusMessage,
         isOnline: serverUser.isOnline,

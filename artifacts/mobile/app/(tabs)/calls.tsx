@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
+import { CALLS_ENABLED } from "@/utils/call-features";
 import { useCall, type CallRecord } from "@/context/CallContext";
 import { Avatar } from "@/components/Avatar";
 import { FavoritesStrip } from "@/components/FavoritesStrip";
@@ -61,6 +62,7 @@ export default function CallsScreen() {
   };
 
   const handleCallback = (record: CallRecord) => {
+    if (!CALLS_ENABLED) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     startCall(record.contactId, record.contactName, record.type);
     router.push({

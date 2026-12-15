@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
+import { CALLS_ENABLED } from "@/utils/call-features";
 import { useCall, type CallRecord } from "@/context/CallContext";
 import { Avatar } from "@/components/Avatar";
 
@@ -53,6 +54,7 @@ export default function CallHistoryScreen() {
   };
 
   const handleCallback = (record: CallRecord) => {
+    if (!CALLS_ENABLED) return;
     startCall(record.contactId, record.contactName, record.type);
     router.push({
       pathname: "/call/[id]",

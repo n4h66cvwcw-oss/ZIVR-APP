@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { BETA_CHAT_ID } from "@/utils/betaFeedback";
 import { SUGGEST_REPLY_AI_ENABLED } from "@/utils/ai-features";
+import { CALLS_ENABLED } from "@/utils/call-features";
 import { shouldHideChatAi } from "@/utils/chat-ai";
 import { useMessaging, type Message } from "@/context/MessagingContext";
 import { useServer } from "@/context/ServerContext";
@@ -331,8 +332,8 @@ export default function ChatScreen() {
         onReact={(emoji) => handleReact(item.id, emoji)}
         onEdit={isMine ? (newText) => editMessage(id, item.id, newText) : undefined}
         onDelete={isMine ? () => deleteMessage(id, item.id) : undefined}
-        onVoiceCall={!isMine ? () => handleCallFromMessage(item.senderId, "voice") : undefined}
-        onVideoCall={!isMine ? () => handleCallFromMessage(item.senderId, "video") : undefined}
+        onVoiceCall={CALLS_ENABLED && !isMine ? () => handleCallFromMessage(item.senderId, "voice") : undefined}
+        onVideoCall={CALLS_ENABLED && !isMine ? () => handleCallFromMessage(item.senderId, "video") : undefined}
         onImageViewed={handleImageViewed}
         onReport={!isMine && isServerUuid(item.senderId) ? () => {
           promptReport({
@@ -410,7 +411,7 @@ export default function ChatScreen() {
               color={chat.isMuted ? colors.textTertiary : colors.primary}
             />
           </Pressable>
-          {!isBetaChat && (
+          {CALLS_ENABLED && !isBetaChat && (
             <>
               <Pressable
                 hitSlop={10}

@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import {
   AI_GRADIENTS,
+  displayGradientName,
   useProfile,
   type CaptureGuardType,
 } from "@/context/ProfileContext";
@@ -37,7 +38,7 @@ import { CHILD_ACCOUNTS_ENABLED } from "@/utils/child-accounts";
 import { deletionBlockedByChildren, type LinkedChild } from "@/utils/account-deletion";
 
 const GUARD_TYPES: { type: CaptureGuardType; icon: string; label: string }[] = [
-  { type: "ai_gradient", icon: "color-palette",    label: "AI Background" },
+  { type: "ai_gradient", icon: "color-palette",    label: "Gradient Background" },
   { type: "custom_image", icon: "image",            label: "Image / GIF" },
   { type: "custom_text",  icon: "text",             label: "Custom Text" },
   { type: "custom_sound", icon: "musical-notes",    label: "Sound" },
@@ -245,7 +246,7 @@ export default function ProfileScreen() {
         {profile.captureGuardType === "ai_gradient" && (
           <>
             <Text style={styles.guardPreviewEmoji}>🔒</Text>
-            <Text style={styles.guardPreviewName}>{selectedGradient.name}</Text>
+            <Text style={styles.guardPreviewName}>{displayGradientName(selectedGradient.name)}</Text>
           </>
         )}
         {profile.captureGuardType === "custom_sound" && (
@@ -286,7 +287,6 @@ export default function ProfileScreen() {
             <ContactCardWidget
               data={{
                 name: profile.displayName || "Me",
-                phone: profile.phone,
                 username: profile.username,
                 avatarUri: profile.avatar,
                 statusMessage: profile.statusMessage,
@@ -431,7 +431,7 @@ export default function ProfileScreen() {
         {profile.captureGuardType === "ai_gradient" && (
           <View style={[styles.section, { backgroundColor: colors.surface }]}>
             <Text style={[styles.sectionTitle, { color: colors.textTertiary }]}>
-              AI GENERATED BACKGROUNDS
+              GRADIENT BACKGROUNDS
             </Text>
             <FlatList
               data={AI_GRADIENTS}
@@ -461,7 +461,7 @@ export default function ProfileScreen() {
                     />
                     <View style={styles.gradientThumbLabel}>
                       <Text style={styles.gradientThumbText} numberOfLines={1}>
-                        {item.name}
+                        {displayGradientName(item.name)}
                       </Text>
                     </View>
                     {active && (

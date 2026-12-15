@@ -250,11 +250,6 @@ export default function NewChatScreen() {
             {item.status}
           </Text>
         )}
-        {!item.status && item.phone && (
-          <Text style={[styles.contactStatus, { color: colors.textTertiary }]}>
-            {item.phone}
-          </Text>
-        )}
       </View>
       <View style={styles.rowActions}>
         {item.isOnline && (

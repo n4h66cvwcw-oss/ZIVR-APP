@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { CALLS_ENABLED } from "@/utils/call-features";
 import React, {
   createContext,
   useCallback,
@@ -110,7 +111,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
   const startCall = useCallback(
     (contactId: string, contactName: string, type: CallType) => {
-      if (activeCall) return;
+      if (!CALLS_ENABLED || activeCall) return;
       const call: ActiveCall = {
         id: genId(),
         contactId,
@@ -135,6 +136,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   );
 
   const answerCall = useCallback(() => {
+    if (!CALLS_ENABLED) return;
     setActiveCall((prev) =>
       prev ? { ...prev, status: "active", startedAt: Date.now() } : null
     );

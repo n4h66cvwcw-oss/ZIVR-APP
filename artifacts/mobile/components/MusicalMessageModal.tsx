@@ -9,6 +9,7 @@ import {
   Image,
   Modal,
   PanResponder,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,6 +19,7 @@ import {
   useColorScheme,
 } from "react-native";
 import Colors from "@/constants/colors";
+import { LYRICS_ENABLED } from "@/utils/music-features";
 import type { MusicAttachment, MusicPlayMode } from "@/context/MessagingContext";
 import { useRecentClips } from "@/hooks/useRecentClips";
 
@@ -104,6 +106,7 @@ interface ItunesTrack {
   artistName: string;
   collectionName: string;
   previewUrl?: string;
+  trackViewUrl?: string;
   artworkUrl100?: string;
   trackTimeMillis?: number;
   primaryGenreName: string;
@@ -161,7 +164,7 @@ export function MusicalMessageModal({ visible, onClose, onSelect }: Props) {
   useEffect(() => { clipLengthRef.current = clipLength; }, [clipLength]);
 
   useEffect(() => {
-    if (!selectedTrack) { setLyrics([]); return; }
+    if (!LYRICS_ENABLED || !selectedTrack) { setLyrics([]); setLyricsLoading(false); return; }
     setLyrics([]);
     setLyricsLoading(true);
     const artist = encodeURIComponent(selectedTrack.artist);
@@ -529,6 +532,9 @@ export function MusicalMessageModal({ visible, onClose, onSelect }: Props) {
                     </Pressable>
                   )}
                 </View>
+                <Text style={[styles.itunesHintSub, { color: colors.textTertiary, paddingHorizontal: 4 }]}>
+                  Previews provided courtesy of Apple Music
+                </Text>
 
                 {itunesLoading ? (
                   <View style={styles.itunesCenter}>
@@ -546,7 +552,7 @@ export function MusicalMessageModal({ visible, onClose, onSelect }: Props) {
                     <Ionicons name="logo-apple" size={52} color={colors.textTertiary} />
                     <Text style={[styles.itunesHint, { color: colors.textSecondary }]}>Search any artist or song</Text>
                     <Text style={[styles.itunesHintSub, { color: colors.textTertiary }]}>
-                      Sends a 30-second iTunes preview with your message
+                      Previews provided courtesy of Apple Music
                     </Text>
                   </View>
                 ) : (
@@ -591,7 +597,16 @@ export function MusicalMessageModal({ visible, onClose, onSelect }: Props) {
                               {item.primaryGenreName.split("/")[0]}
                             </Text>
                           </View>
-                          <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                          {item.trackViewUrl ? (
+                            <Pressable
+                              hitSlop={8}
+                              onPress={() => Linking.openURL(item.trackViewUrl!)}
+                            >
+                              <Text style={[styles.itunesAlbum, { color: colors.primary }]}>Apple Music</Text>
+                            </Pressable>
+                          ) : (
+                            <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                          )}
                         </Pressable>
                       );
                     }}
@@ -778,7 +793,7 @@ export function MusicalMessageModal({ visible, onClose, onSelect }: Props) {
               </View>
             </View>
 
-            {(lyrics.length > 0 || lyricsLoading) && (
+            {LYRICS_ENABLED && (lyrics.length > 0 || lyricsLoading) && (
               <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={[styles.sectionTitle, { color: colors.text }]}>Lyrics</Text>
                 <Text style={[styles.sectionSub, { color: colors.textSecondary }]}>

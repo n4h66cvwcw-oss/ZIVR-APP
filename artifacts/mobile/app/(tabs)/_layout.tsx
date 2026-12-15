@@ -7,6 +7,7 @@ import { Ionicons } from "@expo/vector-icons";
 import React from "react";
 import { Platform, StyleSheet, View, useColorScheme } from "react-native";
 import Colors from "@/constants/colors";
+import { CALLS_ENABLED } from "@/utils/call-features";
 
 function NativeTabLayout() {
   return (
@@ -15,10 +16,12 @@ function NativeTabLayout() {
         <Icon sf={{ default: "message", selected: "message.fill" }} />
         <Label>Chats</Label>
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="calls">
-        <Icon sf={{ default: "phone", selected: "phone.fill" }} />
-        <Label>Calls</Label>
-      </NativeTabs.Trigger>
+      {CALLS_ENABLED && (
+        <NativeTabs.Trigger name="calls">
+          <Icon sf={{ default: "phone", selected: "phone.fill" }} />
+          <Label>Calls</Label>
+        </NativeTabs.Trigger>
+      )}
       <NativeTabs.Trigger name="checkins">
         <Icon sf={{ default: "antenna.radiowaves.left.and.right", selected: "antenna.radiowaves.left.and.right" }} />
         <Label>Check In</Label>
@@ -84,6 +87,7 @@ function ClassicTabLayout() {
       <Tabs.Screen
         name="calls"
         options={{
+          href: CALLS_ENABLED ? undefined : null,
           title: "Calls",
           tabBarIcon: ({ color }) =>
             isIOS ? (
