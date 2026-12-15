@@ -31,6 +31,8 @@ import { PasscodeModal } from "@/components/PasscodeModal";
 import { EmojiPickerModal } from "@/components/EmojiPickerModal";
 import { NOTIFICATION_SOUNDS, getSoundLabel } from "@/utils/notifications";
 import { LANGUAGES, getLanguageByCode } from "@/utils/languages";
+import { leaveDirectChatAfterBlock, useUserSafety } from "@/hooks/useUserSafety";
+import { isServerUuid } from "@/utils/safety";
 
 export default function ChatSettingsScreen() {
   const { id, selectedIds } = useLocalSearchParams<{ id: string; selectedIds?: string }>();
@@ -52,6 +54,7 @@ export default function ChatSettingsScreen() {
     replaceChatMessages,
     deleteChat,
     pinChat,
+    myId,
     muteChat,
     setNotificationSound,
     setReadReceiptsEnabled,
@@ -60,6 +63,7 @@ export default function ChatSettingsScreen() {
   } = useMessaging();
 
   const { profile } = useProfile();
+  const { promptReport, promptBlock, isBlocked, reportSheet } = useUserSafety();
   const {
     serverUserId,
     exportServerChatAsText,
@@ -262,8 +266,8 @@ export default function ChatSettingsScreen() {
   const handleToggleEncryption = async () => {
     if (chat.isEncrypted) {
       Alert.alert(
-        "Disable Encryption",
-        "Messages will be stored as plain text. Existing messages will be decrypted.",
+        "Remove device lock",
+        "Message text on this device will be stored as plain text.",
         [
           { text: "Cancel", style: "cancel" },
           {
@@ -281,12 +285,12 @@ export default function ChatSettingsScreen() {
         await enableChatEncryption(id);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         Alert.alert(
-          "🔐 Encryption Enabled",
-          "All messages in this chat are now end-to-end encrypted. The encryption key is stored locally on your device.",
+          "Chat locked",
+          "This chat is now locked on this device.",
           [{ text: "Got it" }]
         );
       } catch (e: any) {
-        Alert.alert("Encryption Error", e?.message || "Could not enable encryption. Please try again.");
+        Alert.alert("Could not lock this chat", e?.message || "Could not lock this chat. Please try again.");
       }
     }
   };
@@ -519,8 +523,8 @@ export default function ChatSettingsScreen() {
 
         <SettingRow
           icon="lock-closed-outline"
-          label="End-to-End Encryption"
-          subtitle={chat.isEncrypted ? "Messages are encrypted on device" : "Enable AES-256 encryption"}
+          label="Lock chat on this device"
+          subtitle={chat.isEncrypted ? "Locked on this device" : "Lock message text stored on this device"}
           colors={colors}
           right={
             <Switch
@@ -711,6 +715,42 @@ export default function ChatSettingsScreen() {
           />
         )}
 
+        <SectionHeader title="Safety" colors={colors} />
+
+        {chat.type === "direct" && (() => {
+          const otherId = chat.participantIds.find((participantId) => participantId !== myId);
+          if (!otherId || !isServerUuid(otherId)) return null;
+          const name = getContactById(otherId)?.name ?? chat.name;
+          return (
+            <>
+              <SettingRow
+                icon="flag-outline"
+                label="Report user"
+                subtitle="Send a report to ZIVR moderators"
+                colors={colors}
+                onPress={() => promptReport({ reportedUserId: otherId, name, chatId: id })}
+              />
+              <SettingRow
+                icon={isBlocked(otherId) ? "lock-open-outline" : "ban-outline"}
+                label={isBlocked(otherId) ? "Unblock user" : "Block user"}
+                subtitle={isBlocked(otherId) ? "Allow messages from this person again" : "Hide their messages and stop this chat"}
+                colors={colors}
+                onPress={() => promptBlock(otherId, name, { onBlocked: leaveDirectChatAfterBlock })}
+                danger={!isBlocked(otherId)}
+              />
+            </>
+          );
+        })()}
+
+        {chat.type === "group" && (
+          <SettingRow
+            icon="flag-outline"
+            label="Report a message"
+            subtitle="Long-press a message in the chat to report it"
+            colors={colors}
+          />
+        )}
+
         <SectionHeader title="Danger Zone" colors={colors} />
 
         <SettingRow
@@ -722,6 +762,7 @@ export default function ChatSettingsScreen() {
           danger
         />
       </ScrollView>
+      {reportSheet}
 
       <EmojiPickerModal
         visible={showTypingEmojiPicker}
