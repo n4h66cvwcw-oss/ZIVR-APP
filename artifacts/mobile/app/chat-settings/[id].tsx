@@ -25,6 +25,7 @@ import Colors from "@/constants/colors";
 import { useMessaging, type PdfExportAppendix, type PdfExportMessage, type PdfExportStyle } from "@/context/MessagingContext";
 import { useProfile } from "@/context/ProfileContext";
 import { useServer } from "@/context/ServerContext";
+import { shouldHideChatAi } from "@/utils/chat-ai";
 import { PasscodeModal } from "@/components/PasscodeModal";
 import { EmojiPickerModal } from "@/components/EmojiPickerModal";
 import { NOTIFICATION_SOUNDS, getSoundLabel } from "@/utils/notifications";
@@ -63,6 +64,7 @@ export default function ChatSettingsScreen() {
     exportServerChatAsText,
     exportServerChat,
     summarizeChatForExport,
+    fetchServerUser,
     backupLocalChat,
     listBackups,
     restoreBackup,
@@ -70,6 +72,24 @@ export default function ChatSettingsScreen() {
   } = useServer();
 
   const chat = chats.find((c) => c.id === id);
+  const [selfAccountType, setSelfAccountType] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!serverUserId) {
+      setSelfAccountType(null);
+      return;
+    }
+    let active = true;
+    fetchServerUser(serverUserId).then((user) => {
+      if (active) setSelfAccountType(user?.accountType ?? null);
+    }).catch(() => {
+      if (active) setSelfAccountType(null);
+    });
+    return () => { active = false; };
+  }, [serverUserId, fetchServerUser]);
+  const hideChatAi = shouldHideChatAi({
+    myAccountType: selfAccountType,
+    hasChildMember: chat?.hasChildMember,
+  });
   const topPad = Platform.OS === "web" ? Math.max(insets.top, 67) : insets.top;
 
   const [showSetPasscode, setShowSetPasscode] = useState(false);
@@ -382,9 +402,10 @@ export default function ChatSettingsScreen() {
       const messagesForAi = messagesForAppendix.filter((message) => !excludedMessageIds.has(message.id));
       let appendix: PdfExportAppendix | undefined;
       let appendixUnavailable = false;
-      if (pdfAppendix !== "none") {
+      if (pdfAppendix !== "none" && !hideChatAi) {
         const aiResult = await summarizeChatForExport({
           chatName: showParticipantNames ? chat.name : "Private conversation",
+          chatId: chat.id,
           format: pdfAppendix,
           messages: messagesForAi
             .filter((message) => !!message.text?.trim())
@@ -653,9 +674,9 @@ export default function ChatSettingsScreen() {
           onPress={() => setShowTypingEmojiPicker(true)}
         />
 
-        <SectionHeader title="Auto-Translate" colors={colors} />
+        {!hideChatAi && <SectionHeader title="Auto-Translate" colors={colors} />}
 
-        <SettingRow
+        {!hideChatAi && <SettingRow
           icon="language-outline"
           label="Recipient's Language"
           subtitle={
@@ -665,9 +686,9 @@ export default function ChatSettingsScreen() {
           }
           colors={colors}
           onPress={() => setShowTranslatePicker(true)}
-        />
+        />}
 
-        {recipientLang && (
+        {!hideChatAi && recipientLang && (
           <SettingRow
             icon="close-circle-outline"
             label="Disable Auto-Translate"
