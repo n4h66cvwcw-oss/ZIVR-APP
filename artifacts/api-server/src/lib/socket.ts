@@ -3,6 +3,7 @@ import { Server as SocketServer, Socket } from "socket.io";
 import { query, queryOne } from "./db";
 import { messagePushData, sendExpoPush } from "./push";
 import { userStillExists, verifyToken } from "./auth";
+import { ACCOUNT_FROZEN, ACCOUNT_FROZEN_MESSAGE, frozenMessagingBlock, isFrozenChild, loadFreezeSubject } from "./child-accounts";
 import { USER_AWAY_EVENT, accountIsOnline, readSocketPresence } from "./presence-push";
 import { fanoutEvent, fanoutMessage, pushTokensForChat, startRealtimeBus } from "./realtime-bus";
 import {
@@ -358,6 +359,15 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
       const tokenUserId = verifyToken(socket.handshake.auth?.["token"] as string | undefined);
       // The HMAC still verifies after the account row is deleted.
       const accountLive = tokenUserId ? await userStillExists(tokenUserId).catch(() => false) : false;
+      if (tokenUserId && tokenUserId === userId && accountLive) {
+        const subject = await loadFreezeSubject(tokenUserId).catch(() => null);
+        if (isFrozenChild(subject)) {
+          currentUserId = null;
+          socket.emit("error", { message: ACCOUNT_FROZEN_MESSAGE, code: ACCOUNT_FROZEN });
+          socket.disconnect(true);
+          return;
+        }
+      }
       if (!tokenUserId || tokenUserId !== userId || !accountLive) {
         // A connection that was previously joined must not retain its old
         // identity after a forged re-join attempt.
@@ -726,6 +736,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         const agentGate = await rejectAgentMemberSend(senderId);
         if (!agentGate.ok) {
           acknowledge?.({ ok: false, error: agentGate.error, status: agentGate.code });
+          return;
+        }
+        const freeze = await frozenMessagingBlock(chatId, senderId);
+        if (freeze) {
+          acknowledge?.({ ok: false, error: freeze.error, status: freeze.code });
+          socket.emit("error", { message: freeze.error, code: freeze.code });
           return;
         }
         const prepared = prepareOutgoingMessage({ text, type, media });

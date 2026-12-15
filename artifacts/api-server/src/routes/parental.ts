@@ -1,6 +1,15 @@
 import { Router } from "express";
 import { query, queryOne } from "../lib/db";
 import { getAuthUserId, signToken } from "../lib/auth";
+import {
+  ACCOUNT_FROZEN,
+  ACCOUNT_FROZEN_MESSAGE,
+  CHILD_ACCOUNTS_DISABLED,
+  CHILD_ACCOUNTS_DISABLED_MESSAGE,
+  childAccountsEnabled,
+  isFrozenChild,
+  loadFreezeSubject,
+} from "../lib/child-accounts";
 import { getIO } from "../lib/socket";
 import { sendExpoPush } from "../lib/push";
 import {
@@ -120,6 +129,11 @@ router.post("/children", async (req, res) => {
       return;
     }
 
+    if (!childAccountsEnabled()) {
+      res.status(403).json({ error: CHILD_ACCOUNTS_DISABLED_MESSAGE, code: CHILD_ACCOUNTS_DISABLED });
+      return;
+    }
+
     // Ensure parent exists and set their account_type to 'parent'
     await query(
       `UPDATE vm_users SET account_type = 'parent' WHERE id = $1`,
@@ -167,6 +181,15 @@ router.post("/children/:childId/token", async (req, res) => {
     const { childId } = req.params;
     if (!(await requireParentOf(req, childId))) {
       res.status(403).json({ error: "Only this child's parent can fetch their credential" });
+      return;
+    }
+    const child = await loadFreezeSubject(childId);
+    if (!child) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    if (isFrozenChild(child)) {
+      res.status(403).json({ error: ACCOUNT_FROZEN_MESSAGE, code: ACCOUNT_FROZEN });
       return;
     }
     await query(`UPDATE vm_users SET token_claimed = true WHERE id = $1`, [childId]);

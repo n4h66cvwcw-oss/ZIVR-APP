@@ -55,6 +55,7 @@ import {
 } from "./agent-crypto";
 import { writeMainProfileCalendarEvent } from "./agent-calendar";
 import { CANT_MESSAGE_THIS_USER, deliveryRefusal } from "./blocks";
+import { frozenMessagingBlock, isFrozenChild, loadFreezeSubject } from "./child-accounts";
 
 type ActorRow = {
   id: string;
@@ -748,6 +749,8 @@ export async function deliverSubProfileMessage(input: {
   const clientId = parseClientId(input.clientId);
   if (!clientId) return fail(400, "A client operation id is required", "invalid");
   if (!parseUuid(input.chatId)) return fail(400, "Invalid chat id", "invalid");
+  const freeze = await frozenMessagingBlock(input.chatId, input.actorUserId);
+  if (freeze) return fail(freeze.status, freeze.error, freeze.code);
   const actor = await loadActor(input.profileId);
   if (!actor || actor.accountType !== "agent" || !actor.ownerUserId || !actor.profileMode || !actor.agentStatus) {
     return fail(404, "Sub-profile not found", "not_found");
@@ -990,6 +993,8 @@ export async function createCalendarProposal(input: {
   }
   const chatId = parseUuid(input.chatId);
   if (!chatId) return fail(400, "chatId is required", "invalid");
+  const proposeFreeze = await frozenMessagingBlock(chatId, input.agentUserId);
+  if (proposeFreeze) return fail(proposeFreeze.status, proposeFreeze.error, proposeFreeze.code);
   const clientId = parseClientId(input.clientId);
   if (!clientId) return fail(400, "A client operation id is required", "invalid");
   const title = parseProposalTitle(input.title);
@@ -1125,6 +1130,8 @@ export async function respondToCalendarProposal(input: {
   if (!caller) return fail(401, "Invalid or missing auth token", "auth");
   const proposal = await queryOne<ProposalRow>(`SELECT * FROM vm_calendar_proposals WHERE id = $1`, [input.proposalId]);
   if (!proposal) return fail(404, "Proposal not found", "not_found");
+  const respondFreeze = await frozenMessagingBlock(proposal.chat_id, input.callerId);
+  if (respondFreeze) return fail(respondFreeze.status, respondFreeze.error, respondFreeze.code);
   const chat = await loadChatGate(proposal.chat_id);
   if (!chat) return fail(404, "Chat not found", "not_found");
   const allowed = canDecideProposal({
@@ -1319,6 +1326,10 @@ export async function assertGroupHasNoAgents(creatorId: string, memberIds: strin
 }
 
 export async function rejectAgentMemberSend(userId: string): Promise<Gate | { ok: true }> {
+  const subject = await loadFreezeSubject(userId);
+  if (isFrozenChild(subject)) {
+    return fail(403, "This account is frozen.", "ACCOUNT_FROZEN");
+  }
   const actor = await loadActor(userId);
   if (actor?.accountType === "agent") {
     return fail(403, "Agents send through /v1/agent/messages", "agent");

@@ -1,5 +1,10 @@
 import crypto from "crypto";
 import type { PoolClient } from "pg";
+import {
+  ACCOUNT_FROZEN,
+  ACCOUNT_FROZEN_MESSAGE,
+  isFrozenChild,
+} from "./child-accounts";
 import { withTransaction } from "./db";
 import { hashRecoveryCode } from "./recovery-code";
 
@@ -82,9 +87,9 @@ export type DeleteAccountResult =
   | { ok: true }
   | {
       ok: false;
-      status: 400 | 401 | 404 | 409;
+      status: 400 | 401 | 403 | 404 | 409;
       error: string;
-      code?: "LEGAL_HOLD" | "CHILD_DELETION_DISABLED";
+      code?: "LEGAL_HOLD" | "CHILD_DELETION_DISABLED" | "ACCOUNT_FROZEN";
       /** Set when a hold froze the account instead of deleting it. The transaction commits. */
       outcome?: "disabled_legal_hold";
       children?: ChildSummary[];
@@ -404,11 +409,14 @@ async function scrubMessages(client: PoolClient, userId: string): Promise<void> 
   }
 }
 
-async function linkedChildren(client: PoolClient, userId: string): Promise<ChildSummary[]> {
-  const result = await client.query<{ id: string; displayName: string; username: string | null }>(
+type LinkedChild = ChildSummary & { accountType: string | null };
+
+async function linkedChildren(client: PoolClient, userId: string): Promise<LinkedChild[]> {
+  const result = await client.query<LinkedChild>(
     `SELECT u.id,
             u.display_name AS "displayName",
-            u.username
+            u.username,
+            u.account_type AS "accountType"
        FROM vm_parent_child pc
        JOIN vm_users u ON u.id = pc.child_id
       WHERE pc.parent_id = $1
@@ -417,6 +425,11 @@ async function linkedChildren(client: PoolClient, userId: string): Promise<Child
     [userId],
   );
   return result.rows;
+}
+
+async function childLinkExists(client: PoolClient, userId: string): Promise<boolean> {
+  const result = await client.query(`SELECT 1 FROM vm_parent_child WHERE child_id = $1 LIMIT 1`, [userId]);
+  return (result.rowCount ?? 0) > 0;
 }
 
 async function ownedAgentIds(client: PoolClient, userId: string): Promise<string[]> {
@@ -497,6 +510,20 @@ async function deleteUserInTransaction(
   }
 
   const children = await linkedChildren(client, userId);
+  // A frozen child is never deleted or scrubbed, including their own
+  // self-delete. The parent path below still returns CHILD_DELETION_DISABLED.
+  if (!ctx.authorizedByOwner && isFrozenChild({
+    account_type: user.account_type,
+    supervised: await childLinkExists(client, userId),
+  })) {
+    return {
+      ok: false,
+      status: 403,
+      error: ACCOUNT_FROZEN_MESSAGE,
+      code: ACCOUNT_FROZEN,
+    };
+  }
+
   if (!ctx.authorizedByOwner) {
     const confirmation = typeof ctx.confirmation === "string" ? ctx.confirmation.trim() : "";
     const confirmed = confirmation === DELETE_CONFIRMATION

@@ -5,6 +5,9 @@ import test from "node:test";
 import { Pool } from "pg";
 
 process.env["SESSION_SECRET"] ??= "account-deletion-test-secret";
+// This suite covers deletion after Legal lifts the beta freeze. The default
+// is off; child-accounts.integration.test.ts proves frozen rows stay put.
+process.env["CHILD_ACCOUNTS_ENABLED"] = "true";
 
 const runId = `ad-${crypto.randomUUID().slice(0, 8)}`;
 const schemaName = `account_deletion_${crypto.randomUUID().replaceAll("-", "")}`;

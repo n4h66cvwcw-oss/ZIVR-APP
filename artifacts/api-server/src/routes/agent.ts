@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { rejectFrozenChild } from "../lib/child-accounts";
 import { sendFailure } from "../lib/agent-http";
 import { readOwnerFreeBusy } from "../lib/agent-calendar";
 import { looksLikeApiKey } from "../lib/agent-crypto";
@@ -14,6 +15,7 @@ import {
 } from "../lib/agent-delivery";
 
 const router = Router();
+router.use(rejectFrozenChild);
 
 function bearer(header: string | undefined): string | null {
   const match = /^Bearer\s+(\S+)$/i.exec(header?.trim() ?? "");

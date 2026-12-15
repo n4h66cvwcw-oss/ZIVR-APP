@@ -7,6 +7,7 @@ import {
   requestApprovalAndNotifyParents,
 } from "../lib/approvals";
 import { getAuthUserId } from "../lib/auth";
+import { frozenMessagingBlock } from "../lib/child-accounts";
 import { checkContentForChild } from "../lib/socket";
 import { messagePushData, sendExpoPush } from "../lib/push";
 import { fanoutChatEvent, fanoutMessage, pushTokensForChat } from "../lib/realtime-bus";
@@ -112,6 +113,11 @@ router.post("/:chatId/messages", async (req, res) => {
     const authUserId = await getAuthUserId(req);
     if (!authUserId) {
       res.status(401).json({ error: "Invalid or missing auth token", code: "auth" });
+      return;
+    }
+    const freeze = await frozenMessagingBlock(chatId, authUserId);
+    if (freeze) {
+      res.status(403).json({ error: freeze.error, code: freeze.code });
       return;
     }
     const agentGate = await rejectAgentMemberSend(authUserId);

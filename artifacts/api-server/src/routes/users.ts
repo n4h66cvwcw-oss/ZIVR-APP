@@ -1,6 +1,17 @@
 import { Router, type Request, type Response } from "express";
 import { query, queryOne } from "../lib/db";
 import { signToken, getAuthUserId } from "../lib/auth";
+import {
+  ACCOUNT_FROZEN,
+  ACCOUNT_FROZEN_MESSAGE,
+  AGE_CONFIRMATION_MESSAGE,
+  AGE_CONFIRMATION_REQUIRED,
+  CHILD_ACCOUNTS_DISABLED,
+  CHILD_ACCOUNTS_DISABLED_MESSAGE,
+  childAccountsEnabled,
+  isFrozenChild,
+  loadFreezeSubject,
+} from "../lib/child-accounts";
 import { deleteUserAccount } from "../lib/delete-account";
 import { normalizePreferredLanguage } from "./user-language";
 import { createRecoveryCode, hashRecoveryCode } from "../lib/recovery-code";
@@ -98,28 +109,43 @@ function allowLookup(req: Request, res: Response, userId: string): boolean {
 
 router.post("/register", async (req, res) => {
   try {
-    const { displayName, username, phone, avatar, statusMessage, preferredLanguage } = req.body as {
+    const body = req.body as {
       displayName: string;
       username?: string;
       phone?: string;
       avatar?: string;
       statusMessage?: string;
       preferredLanguage?: string;
+      accountType?: string;
+      account_type?: string;
+      ageConfirmed13Plus?: unknown;
     };
+    const { displayName, username, phone, avatar, statusMessage, preferredLanguage } = body;
+    const requestedType = `${body.accountType ?? body.account_type ?? ""}`.trim().toLowerCase();
+    if (requestedType === "child" && !childAccountsEnabled()) {
+      res.status(403).json({ error: CHILD_ACCOUNTS_DISABLED_MESSAGE, code: CHILD_ACCOUNTS_DISABLED });
+      return;
+    }
 
     if (!displayName?.trim()) {
       res.status(400).json({ error: "displayName is required" });
       return;
     }
+    if (body.ageConfirmed13Plus !== true) {
+      res.status(400).json({ error: AGE_CONFIRMATION_MESSAGE, code: AGE_CONFIRMATION_REQUIRED });
+      return;
+    }
 
     const clean = (s?: string) => s?.trim() || null;
     const recovery = createRecoveryCode();
+    const confirmedAt = Date.now();
     const user = await queryOne<{ id: string }>(
       `INSERT INTO vm_users (
         display_name, username, phone, avatar, status_message,
-        preferred_language, recovery_code_hash, recovery_code_acknowledged, token_claimed
+        preferred_language, recovery_code_hash, recovery_code_acknowledged, token_claimed,
+        age_confirmed_13_plus_at
       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, false, true)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, false, true, $8)
        RETURNING id`,
         [
           clean(displayName),
@@ -129,6 +155,7 @@ router.post("/register", async (req, res) => {
           clean(statusMessage) ?? "Hey there! I'm on ZIVR",
           normalizePreferredLanguage(preferredLanguage),
           recovery.hash,
+          confirmedAt,
         ]
     );
 
@@ -189,6 +216,11 @@ router.post("/recover", async (req, res) => {
     );
     if (disabled?.account_disabled) {
       res.status(403).json({ error: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+      return;
+    }
+    const stored = await loadFreezeSubject(user.id);
+    if (isFrozenChild({ accountType: user.accountType, supervised: stored?.supervised })) {
+      res.status(403).json({ error: ACCOUNT_FROZEN_MESSAGE, code: ACCOUNT_FROZEN });
       return;
     }
 

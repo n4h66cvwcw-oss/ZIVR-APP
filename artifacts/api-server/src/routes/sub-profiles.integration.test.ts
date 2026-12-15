@@ -4,6 +4,10 @@ import http from "node:http";
 import test from "node:test";
 import { Pool } from "pg";
 
+// This suite still exercises child-owner denials ("kids") with accounts enabled.
+// The beta freeze is covered by test:child-accounts.
+process.env["CHILD_ACCOUNTS_ENABLED"] = "true";
+
 const runId = `sp-${crypto.randomUUID().slice(0, 8)}`;
 const schemaName = `subprofile_test_${crypto.randomUUID().replaceAll("-", "")}`;
 const originalDatabaseUrl = process.env["DATABASE_URL"];
