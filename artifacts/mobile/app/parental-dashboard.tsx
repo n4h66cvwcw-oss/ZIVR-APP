@@ -23,6 +23,7 @@ import {
   type ContentAlertThreshold,
 } from "@/context/ParentalContext";
 import { Avatar } from "@/components/Avatar";
+import { CHILD_ACCOUNTS_ENABLED } from "@/utils/child-accounts";
 
 const DAYS = [
   { key: "mon", label: "M" },
@@ -105,6 +106,10 @@ export default function ParentalDashboard() {
   }, [loadChildren]);
 
   const handleAddChild = async () => {
+    if (!CHILD_ACCOUNTS_ENABLED) {
+      Alert.alert("Child accounts are turned off.");
+      return;
+    }
     if (!newName.trim()) {
       Alert.alert("Name required", "Please enter a display name for the child account.");
       return;
@@ -149,9 +154,11 @@ export default function ParentalDashboard() {
           <Ionicons name="arrow-back" size={24} color={colors.text} />
         </Pressable>
         <Text style={[styles.headerTitle, { color: colors.text }]}>Family Controls</Text>
-        <Pressable onPress={() => setShowAddChild(true)} hitSlop={12}>
-          <Ionicons name="person-add-outline" size={24} color="#6C63FF" />
-        </Pressable>
+        {CHILD_ACCOUNTS_ENABLED && (
+          <Pressable onPress={() => setShowAddChild(true)} hitSlop={12} accessibilityLabel="Add Child Account">
+            <Ionicons name="person-add-outline" size={24} color="#6C63FF" />
+          </Pressable>
+        )}
       </View>
 
       {/* Info banner */}
@@ -223,7 +230,9 @@ export default function ParentalDashboard() {
             <Ionicons name="people-outline" size={48} color={colors.textSecondary} />
             <Text style={[styles.emptyTitle, { color: colors.text }]}>No child accounts yet</Text>
             <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
-              Tap the + button to add your first child.
+              {CHILD_ACCOUNTS_ENABLED
+                ? "Tap the + button to add your first child."
+                : "Child accounts are turned off."}
             </Text>
           </View>
         }
@@ -237,6 +246,7 @@ export default function ParentalDashboard() {
       />
 
       {/* Add child modal */}
+      {CHILD_ACCOUNTS_ENABLED && (
       <Modal visible={showAddChild} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
           <View style={[styles.modalCard, { backgroundColor: colors.surface }]}>
@@ -282,6 +292,7 @@ export default function ParentalDashboard() {
           </View>
         </View>
       </Modal>
+      )}
     </View>
   );
 }

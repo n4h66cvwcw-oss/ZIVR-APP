@@ -1,6 +1,6 @@
-# ZIVR — Encrypted AI-Powered Messaging App
+# ZIVR — AI-Powered Messaging App
 
-ZIVR is a full-stack, real-time messaging application built with Expo React Native (mobile), Express + Socket.io (backend), and PostgreSQL. It features end-to-end encryption, AI-powered translation and reply suggestions, rich media messaging, and a customisable skin store.
+ZIVR is a full-stack, real-time messaging application built with Expo React Native (mobile), Express + Socket.io (backend), and PostgreSQL. It includes AI-powered translation and reply suggestions, rich media messaging, and a customisable skin store.
 
 ---
 
@@ -16,9 +16,8 @@ ZIVR is a full-stack, real-time messaging application built with Expo React Nati
 - Pin, mute, and delete conversations with swipe gestures
 
 ### Security & Privacy
-- AES-256 per-chat encryption with PBKDF2/SHA-256 key derivation
-- Device-only keys for end-to-end encrypted chats
-- Passcode lock, recovery flow, and encrypted-list preview masking
+- Optional lock for message text stored on a device. It does not cover messages stored on the server.
+- Passcode lock, recovery flow, and preview masking for a chat locked on the device
 - Screen-capture guard and secure picture sharing
 
 ### AI Capabilities

@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { AppState, AppStateStatus, Platform } from "react-native";
+import { Alert, AppState, AppStateStatus, Platform } from "react-native";
 import { io, Socket } from "socket.io-client";
 import {
   buildRecoveredAccountUpdate,
@@ -18,6 +18,14 @@ import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
 import { EndpointConfigError, requireConfiguredEndpoints } from "@/utils/endpoint-config";
+import { AI_FEATURE_DISABLED_BETA, EXPORT_AI_SUMMARY_ENABLED, SUGGEST_REPLY_AI_ENABLED, TRANSLATE_AI_ENABLED } from "@/utils/ai-features";
+import { accountPolicyMessage, isAccountPolicyCode } from "@/utils/account-policy";
+import {
+  clearStoredAccountData,
+  performAccountDeletion,
+  SECURE_SERVER_IDENTITY_KEY,
+  type AccountDeletionResult,
+} from "@/utils/account-deletion";
 import {
   SESSION_INVALID_MESSAGE,
   pickRehydratedAuthToken,
@@ -34,6 +42,14 @@ import {
   type ServerImageMedia,
 } from "@/utils/message-outbox";
 import { coerceEpochMillis } from "@/utils/message-time";
+import {
+  createBlock,
+  createReport,
+  fetchBlocks,
+  removeBlock,
+  type BlockedUser,
+  type ReportInput,
+} from "@/utils/safety";
 import {
   JOIN_ACK_TIMEOUT_MS,
   MAX_JOIN_ATTEMPTS,
@@ -67,6 +83,8 @@ export type ServerUser = {
 type RegistrationResult = {
   userId: string;
   recoveryCode?: string;
+} | {
+  policyMessage: string;
 };
 
 export type ServerMessage = {
@@ -82,6 +100,8 @@ export type ServerMessage = {
   clientId?: string;
   reactions?: Record<string, string[]>;
   media?: ServerImageMedia | null;
+  /** Group history: viewer blocked this sender, so the body is withheld. */
+  hidden?: boolean;
 };
 
 /** REST response and `message:reaction` fanout. `reactions` is the full map after the toggle. */
@@ -160,7 +180,7 @@ type MessageHandler = (msg: ServerMessage, delivery: MessageDelivery) => void;
 type MessageBlockedHandler = (data: {
   chatId: string;
   localId?: string;
-  status: "pending" | "blocked" | "group_limit";
+  status: "pending" | "blocked" | "group_limit" | "user_block";
   message: string;
 }) => void;
 
@@ -228,7 +248,7 @@ interface ServerContextValue {
   acknowledgeRecoveryCode: () => Promise<boolean>;
   replaceRecoveryCode: () => Promise<boolean>;
   registerOnServer: (opts: RegistrationOptions) => Promise<RegistrationResult | null>;
-  recoverServerAccount: (recoveryCode: string) => Promise<ServerUser | null>;
+  recoverServerAccount: (recoveryCode: string) => Promise<ServerUser | { policyMessage: string } | null>;
   /** Public, unauthenticated: ask the server to email a recovery code (never returned to the client). */
   requestRecoveryEmail: (target: { email?: string; phone?: string }) => Promise<RecoveryEmailOutcome>;
   /** Authenticated: GET /users/:id/email — the signed-in user's recovery email, or null. */
@@ -257,6 +277,18 @@ interface ServerContextValue {
   previousUserId: string | null;
   /** Restore the identity that was active before the last switchActiveUser. */
   switchBackToPreviousUser: () => Promise<boolean>;
+  /**
+   * Permanently delete the signed-in account. Local data is cleared only after
+   * the server returns 2xx.
+   */
+  deleteAccount: (input: {
+    confirmation: string;
+    recoveryCode?: string;
+    deleteChildAccounts?: boolean;
+    username?: string | null;
+  }) => Promise<AccountDeletionResult>;
+  /** Remove this device's session. The account stays on the server. */
+  signOut: () => Promise<void>;
   createServerGroupChat: (myUserId: string, name: string, memberIds: string[]) => Promise<GroupChatResult>;
   fetchMessages: (chatId: string, before?: number) => Promise<ServerMessage[]>;
   sendServerMessage: (
@@ -315,6 +347,12 @@ interface ServerContextValue {
   listBackups: () => Promise<ChatBackupMeta[]>;
   restoreBackup: (localChatId: string) => Promise<string | null>;
   deleteBackup: (localChatId: string) => Promise<void>;
+  reportContent: (input: ReportInput) => Promise<{ ok: true } | { ok: false; error: string }>;
+  blockUser: (userId: string) => Promise<boolean>;
+  unblockUser: (userId: string) => Promise<boolean>;
+  listBlockedUsers: () => Promise<BlockedUser[] | null>;
+  onMessageHidden: (handler: (data: { chatId: string; messageId: string; senderId: string }) => void) => () => void;
+  onMessageRemoved: (handler: (data: { chatId: string; messageId: string }) => void) => () => void;
 }
 
 const ServerContext = createContext<ServerContextValue | null>(null);
@@ -322,9 +360,8 @@ const ServerContext = createContext<ServerContextValue | null>(null);
 const SERVER_USER_KEY = "@zivr_server_user_id";
 
 const SERVER_TOKEN_KEY = "@zivr_server_auth_token";
-// Stored in the OS credential store so an authenticated account can be
-// recovered after app-local AsyncStorage is cleared by a reinstall.
-const SECURE_SERVER_IDENTITY_KEY = "@zivr_server_identity";
+// SECURE_SERVER_IDENTITY_KEY lives in account-deletion.ts so sign-out and
+// account deletion clear the same OS credential-store record.
 // The identity that was active before the last account switch (parent handoff)
 const PREVIOUS_IDENTITY_KEY = "@zivr_previous_identity";
 const REGISTRATION_TIMEOUT_MS = 15_000;
@@ -389,6 +426,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const readReceiptHandlers = useRef<Set<ReadReceiptHandler>>(new Set());
   const reactionHandlers = useRef<Set<MessageReactionHandler>>(new Set());
   const messageBlockedHandlers = useRef<Set<MessageBlockedHandler>>(new Set());
+  const messageHiddenHandlers = useRef<Set<(data: { chatId: string; messageId: string; senderId: string }) => void>>(new Set());
+  const messageRemovedHandlers = useRef<Set<(data: { chatId: string; messageId: string }) => void>>(new Set());
   const contactRequestHandlers = useRef<Set<ContactRequestHandler>>(new Set());
   const contactApprovedHandlers = useRef<Set<ContactApprovedHandler>>(new Set());
   const timeOverrideHandlers = useRef<Set<TimeOverrideHandler>>(new Set());
@@ -397,6 +436,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const checkinProgressHandlers = useRef<Set<CheckinProgressHandler>>(new Set());
   const authTokenRef = useRef<string | null>(null);
   const outboxRef = useRef<MessageOutboxEntry[]>([]);
+  const policyHaltRef = useRef(false);
+  const policyNoticeRef = useRef(false);
   const outboxInFlightRef = useRef<Set<string>>(new Set());
   const flushOutboxRef = useRef<() => Promise<void>>(async () => {});
   // Tracks when the socket last disconnected so we can request missed messages on rejoin
@@ -514,6 +555,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (nextState !== "active") return;
+      if (policyHaltRef.current) return;
       const userId = serverUserIdRef.current;
       if (!userId) return;
       const socket = socketRef.current;
@@ -626,7 +668,20 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
    * Send user:join with a catch-up `since`, and re-send if the server never
    * acknowledges. Connected stays false until `user:joined`.
    */
+  function notePolicyHalt(socket: Socket | null, message: string) {
+    policyHaltRef.current = true;
+    if (!policyNoticeRef.current) {
+      policyNoticeRef.current = true;
+      Alert.alert("Account unavailable", message);
+    }
+    if (!socket) return;
+    socket.io.reconnection(false);
+    markNotJoined(message);
+    socket.disconnect();
+  }
+
   function sendUserJoin(socket: Socket, userId: string, reason: string) {
+    if (policyHaltRef.current) return;
     if (!socket.connected || socketRef.current !== socket) return;
     clearJoinTimer();
     const since = computeJoinSince({
@@ -680,6 +735,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   }
 
   function connectSocket(userId: string) {
+    if (policyHaltRef.current) return;
     const existing = socketRef.current;
     if (existing && socketUserIdRef.current !== userId) {
       teardownSocket();
@@ -751,9 +807,13 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     });
 
     socket.on("error", (payload: unknown) => {
-      const message = typeof (payload as { message?: unknown } | null)?.message === "string"
-        ? (payload as { message: string }).message
-        : String(payload);
+      const record = payload as { message?: unknown; code?: unknown } | null;
+      const message = typeof record?.message === "string" ? record.message : String(payload);
+      const policy = accountPolicyMessage(record?.code);
+      if (policy) {
+        notePolicyHalt(socket, policy);
+        return;
+      }
       if (isJoinAuthError(payload)) {
         markNotJoined(message);
       } else {
@@ -809,10 +869,20 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     socket.on("message:blocked", (data: {
       chatId: string;
       localId?: string;
-      status: "pending" | "blocked" | "group_limit";
+      status: "pending" | "blocked" | "group_limit" | "user_block";
       message: string;
     }) => {
       messageBlockedHandlers.current.forEach((h) => h(data));
+    });
+
+    socket.on("message:hidden", (data: { chatId: string; messageId: string; senderId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageHiddenHandlers.current.forEach((h) => h(data));
+    });
+
+    socket.on("message:removed", (data: { chatId: string; messageId: string }) => {
+      if (!data?.chatId || !data.messageId) return;
+      messageRemovedHandlers.current.forEach((h) => h(data));
     });
 
     // In-app parent notification: child attempted to contact someone new
@@ -860,7 +930,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
             body: JSON.stringify(buildRecoveredAccountUpdate(opts)),
           });
           if (!res.ok) {
-            const err = await res.json().catch(() => ({})) as { error?: string };
+            const err = await res.json().catch(() => ({})) as { error?: string; code?: string };
+            const policy = accountPolicyMessage(err.code);
+            if (policy) {
+              notePolicyHalt(socketRef.current, policy);
+              return { policyMessage: policy };
+            }
             console.warn("[ServerContext] recovered account update failed:", err.error);
             return null;
           }
@@ -873,7 +948,11 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify(opts),
         });
         if (!res.ok) {
-          const err = await res.json() as { error?: string };
+          const err = await res.json().catch(() => ({})) as { error?: string; code?: string };
+          const policy = accountPolicyMessage(err.code) ?? (err.code === "AGE_CONFIRMATION_REQUIRED"
+            ? "Confirm that you're 13 or older to continue."
+            : null);
+          if (policy) return { policyMessage: policy };
           console.warn("[ServerContext] register failed:", err.error);
           return null;
         }
@@ -883,6 +962,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           recoveryCode?: string;
         };
         const userId = data.user.id;
+        policyHaltRef.current = false;
+        policyNoticeRef.current = false;
         if (data.authToken) {
           authTokenRef.current = data.authToken;
           cachedAuthToken = data.authToken;
@@ -903,17 +984,27 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   );
 
   const recoverServerAccount = useCallback(
-    async (recoveryCode: string): Promise<ServerUser | null> => {
+    async (recoveryCode: string): Promise<ServerUser | { policyMessage: string } | null> => {
       try {
         const res = await fetch(`${getApiBase()}/users/recover`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ recoveryCode: recoveryCode.trim() }),
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({})) as { code?: string };
+          const policy = accountPolicyMessage(body.code);
+          if (policy) {
+            policyHaltRef.current = true;
+            return { policyMessage: policy };
+          }
+          return null;
+        }
         const data = await res.json() as { user?: ServerUser; authToken?: string };
         if (!data.user?.id || !data.authToken) return null;
 
+        policyHaltRef.current = false;
+        policyNoticeRef.current = false;
         await persistServerIdentity(data.user.id, data.authToken);
         setServerUserId(data.user.id);
         serverUserIdRef.current = data.user.id;
@@ -1116,6 +1207,59 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [updateProfile]);
 
+  const forgetLocalSession = useCallback(async () => {
+    const userId = serverUserIdRef.current;
+    const secureStore = Platform.OS === "web"
+      ? undefined
+      : { deleteItem: (key: string) => SecureStore.deleteItemAsync(key) };
+    await clearStoredAccountData(AsyncStorage, userId, secureStore);
+    authTokenRef.current = null;
+    cachedAuthToken = null;
+    serverUserIdRef.current = null;
+    outboxRef.current = [];
+    outboxInFlightRef.current.clear();
+    setServerUserId(null);
+    setPreviousUserId(null);
+    setRecoveryCodeToSave(null);
+    setRecoveryCodeNeedsReplacement(false);
+    resetRealtimeAnchors();
+    teardownSocket();
+  }, []);
+
+  const deleteAccount = useCallback(async (input: {
+    confirmation: string;
+    recoveryCode?: string;
+    deleteChildAccounts?: boolean;
+    username?: string | null;
+  }): Promise<AccountDeletionResult> => {
+    const userId = serverUserIdRef.current;
+    const authToken = authTokenRef.current;
+    if (!userId || !authToken) {
+      return { ok: false, cleared: false, status: 401, error: "You are not signed in." };
+    }
+    const result = await performAccountDeletion({
+      apiBase: getApiBase(),
+      userId,
+      authToken,
+      confirmation: input.confirmation,
+      recoveryCode: input.recoveryCode,
+      deleteChildAccounts: input.deleteChildAccounts,
+      username: input.username,
+    }, {
+      fetch: globalThis.fetch.bind(globalThis),
+      storage: AsyncStorage,
+      secureStore: Platform.OS === "web"
+        ? undefined
+        : { deleteItem: (key: string) => SecureStore.deleteItemAsync(key) },
+    });
+    if (result.ok) await forgetLocalSession();
+    return result;
+  }, [forgetLocalSession]);
+
+  const signOut = useCallback(async () => {
+    await forgetLocalSession();
+  }, [forgetLocalSession]);
+
   const onContactRequest = useCallback((handler: ContactRequestHandler) => {
     contactRequestHandlers.current.add(handler);
     return () => { contactRequestHandlers.current.delete(handler); };
@@ -1212,13 +1356,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
     const data = await res.json().catch(() => ({})) as { error?: string; code?: string; approval?: string };
     if (res.ok) return { ok: true as const };
+    const policy = accountPolicyMessage(data.code);
+    if (policy) {
+      notePolicyHalt(socketRef.current, policy);
+      return { ok: false as const, error: policy, retryable: false, suppressed: true, code: data.code };
+    }
     const status = data.code || data.approval || "";
     const authFailed = res.status === 401 || status === "auth";
     return {
       ok: false as const,
       error: authFailed ? SESSION_INVALID_MESSAGE : (data.error ?? "Message not delivered"),
       retryable: res.status >= 500,
-      suppressed: status === "blocked" || status === "pending" || status === "group_limit",
+      suppressed: status === "blocked" || status === "pending" || status === "group_limit" || status === "user_block",
       ...(authFailed ? { code: "auth" } : status ? { code: status } : {}),
     };
   }, []);
@@ -1251,14 +1400,17 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
           return { ok: true as const };
         }
-        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit"].includes(acked.status);
+        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit", "user_block", "ACCOUNT_FROZEN", "CHILD_ACCOUNTS_DISABLED", "AGE_CONFIRMATION_REQUIRED", "CHILD_DELETION_DISABLED", "AI_FEATURE_DISABLED_BETA"].includes(acked.status);
+        if (acked && isAccountPolicyCode(acked.status)) {
+          notePolicyHalt(socket, accountPolicyMessage(acked.status) ?? "This account is frozen.");
+        }
         if (acked && acked.ok === false && terminal) {
           persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
           return {
             ok: false as const,
-            error: acked.error ?? "Message not delivered",
+            error: accountPolicyMessage(acked.status) ?? acked.error ?? "Message not delivered",
             retryable: false,
-            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit",
+            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit" || acked.status === "user_block" || isAccountPolicyCode(acked.status) || acked.status === "AGE_CONFIRMATION_REQUIRED" || acked.status === "CHILD_DELETION_DISABLED" || acked.status === "AI_FEATURE_DISABLED_BETA",
             code: acked.status,
           };
         }
@@ -1590,13 +1742,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
 
   const translateMessage = useCallback(
     async (text: string, targetLanguage: string, sourceLanguage?: string, chatId?: string): Promise<string> => {
+      if (!TRANSLATE_AI_ENABLED) return text;
       try {
         const res = await fetch(`${getApiBase()}/translate`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
           body: JSON.stringify({ text, targetLanguage, sourceLanguage, chatId }),
         });
-        if (!res.ok) return text;
+        if (!res.ok) {
+          const body = await res.json().catch(() => null) as { code?: string } | null;
+          if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return text;
+          return text;
+        }
         const data = await res.json() as { translatedText?: string };
         return data.translatedText ?? text;
       } catch {
@@ -1614,13 +1771,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
       recipientLanguage?: string;
       chatId?: string;
     }): Promise<string> => {
+      if (!SUGGEST_REPLY_AI_ENABLED) return "";
       try {
         const res = await fetch(`${getApiBase()}/suggest-reply`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
           body: JSON.stringify(opts),
         });
-        if (!res.ok) return "";
+        if (!res.ok) {
+          const body = await res.json().catch(() => null) as { code?: string } | null;
+          if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return "";
+          return "";
+        }
         const data = await res.json() as { suggestedReply?: string };
         return data.suggestedReply ?? "";
       } catch {
@@ -1665,13 +1827,18 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     format: "summary" | "bullets";
     messages: Array<{ senderName?: string; text: string; timestamp?: number }>;
   }) => {
+    if (!EXPORT_AI_SUMMARY_ENABLED) return null;
     try {
       const res = await fetch(`${getApiBase()}/chat-export-summary`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
         body: JSON.stringify(opts),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        if (res.status === 503 && body?.code === AI_FEATURE_DISABLED_BETA) return null;
+        return null;
+      }
       const data = await res.json() as { appendix?: string; sourceTruncated?: boolean };
       return data.appendix ? { appendix: data.appendix, sourceTruncated: !!data.sourceTruncated } : null;
     } catch {
@@ -1727,6 +1894,50 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     } catch {
       return null;
     }
+  }, []);
+
+  const reportContent = useCallback(async (input: ReportInput) => {
+    try {
+      return await createReport(getApiBase(), await getAuthHeaders(), input);
+    } catch {
+      return { ok: false as const, error: "Network error" };
+    }
+  }, []);
+
+  const blockUser = useCallback(async (userId: string): Promise<boolean> => {
+    try {
+      const result = await createBlock(getApiBase(), await getAuthHeaders(), userId);
+      return result.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const unblockUser = useCallback(async (userId: string): Promise<boolean> => {
+    try {
+      const result = await removeBlock(getApiBase(), await getAuthHeaders(), userId);
+      return result.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const listBlockedUsers = useCallback(async (): Promise<BlockedUser[] | null> => {
+    try {
+      return await fetchBlocks(getApiBase(), await getAuthHeaders());
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const onMessageHidden = useCallback((handler: (data: { chatId: string; messageId: string; senderId: string }) => void) => {
+    messageHiddenHandlers.current.add(handler);
+    return () => { messageHiddenHandlers.current.delete(handler); };
+  }, []);
+
+  const onMessageRemoved = useCallback((handler: (data: { chatId: string; messageId: string }) => void) => {
+    messageRemovedHandlers.current.add(handler);
+    return () => { messageRemovedHandlers.current.delete(handler); };
   }, []);
 
   const deleteBackup = useCallback(async (localChatId: string): Promise<void> => {
@@ -1796,6 +2007,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         switchActiveUser,
         previousUserId,
         switchBackToPreviousUser,
+        deleteAccount,
+        signOut,
         createServerGroupChat,
         fetchMessages,
         sendServerMessage,
@@ -1829,6 +2042,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         listBackups,
         restoreBackup,
         deleteBackup,
+        reportContent,
+        blockUser,
+        unblockUser,
+        listBlockedUsers,
+        onMessageHidden,
+        onMessageRemoved,
       }}
     >
       {children}

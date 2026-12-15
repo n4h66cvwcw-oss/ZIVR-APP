@@ -8,6 +8,8 @@ import React, {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getAuthHeaders } from "@/context/ServerContext";
 import { requireConfiguredEndpoints } from "@/utils/endpoint-config";
+import { CHILD_ACCOUNTS_ENABLED } from "@/utils/child-accounts";
+import { accountPolicyMessage } from "@/utils/account-policy";
 
 export type ChildAccount = {
   id: string;
@@ -126,8 +128,9 @@ async function apiCall<T>(
     },
   });
   if (!res.ok) {
-    const body = await res.json().catch(() => ({})) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${res.status}`);
+    const body = await res.json().catch(() => ({})) as { error?: string; code?: string };
+    const policy = accountPolicyMessage(body.code);
+    throw new Error(policy ?? body.error ?? `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -193,7 +196,7 @@ export function ParentalProvider({ children: reactChildren }: { children: React.
     displayName: string;
     username?: string;
   }): Promise<string | null> => {
-    if (!parentUserId) return null;
+    if (!CHILD_ACCOUNTS_ENABLED || !parentUserId) return null;
     try {
       const data = await apiCall<{ child: { id: string; authToken?: string } }>("/parental/children", {
         method: "POST",

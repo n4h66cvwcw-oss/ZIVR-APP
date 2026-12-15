@@ -283,7 +283,7 @@ export function ManageGroupsModal({ visible, onClose, chats }: Props) {
                   <View style={styles.chatInfo}>
                     <Text style={[styles.chatName, { color: colors.text }]}>{chat.name}</Text>
                     <Text style={[styles.chatType, { color: colors.textSecondary }]}>
-                      {chat.type === "group" ? "Group" : "Direct"}{chat.isEncrypted ? " · Encrypted" : ""}
+                      {chat.type === "group" ? "Group" : "Direct"}{chat.isEncrypted ? " · Locked on this device" : ""}
                     </Text>
                   </View>
                   <View style={[styles.checkbox, { borderColor: selected ? (editingGroup?.color || colors.primary) : colors.border, backgroundColor: selected ? (editingGroup?.color || colors.primary) : "transparent" }]}>

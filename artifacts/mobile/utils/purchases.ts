@@ -1,5 +1,6 @@
 import Constants from "expo-constants";
 import { Platform } from "react-native";
+import { COIN_PURCHASES_ENABLED } from "./commerce-features";
 
 export type ZivCoinPackage = {
   id: string;
@@ -66,6 +67,7 @@ function isIAPSupported(): boolean {
 }
 
 async function getIAP(): Promise<IAPModule | null> {
+  if (!COIN_PURCHASES_ENABLED) return null;
   if (!isIAPSupported()) return null;
   if (_iap) return _iap;
   try {
@@ -116,6 +118,9 @@ export async function purchaseZivCoinPackage(
   pkg: ZivCoinPackage,
   onCoinsAwarded: (coins: number) => void
 ): Promise<PurchaseResult> {
+  if (!COIN_PURCHASES_ENABLED) {
+    return { success: false, reason: "error", message: "Coming soon" };
+  }
   const IAP = await getIAP();
   if (!IAP) {
     return {

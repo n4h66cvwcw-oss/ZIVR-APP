@@ -21,6 +21,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { useSkin, type SkinTheme } from "@/context/SkinContext";
+import { SKIN_AI_ENABLED } from "@/utils/ai-features";
+import { COIN_PURCHASES_ENABLED } from "@/utils/commerce-features";
 import {
   VIBECOIN_PACKAGES,
   fetchProducts,
@@ -58,6 +60,7 @@ export default function SkinStoreScreen() {
   const [purchasing, setPurchasing] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!COIN_PURCHASES_ENABLED) return;
     fetchProducts().then(setStoreProducts).catch(() => {});
   }, []);
 
@@ -133,6 +136,7 @@ export default function SkinStoreScreen() {
             Customize your vibe
           </Text>
         </View>
+        {COIN_PURCHASES_ENABLED && (
         <Pressable
           onPress={() => { Haptics.selectionAsync(); setShowCoinModal(true); }}
           style={[styles.coinBadge, { backgroundColor: colors.surfaceSecondary }]}
@@ -143,6 +147,7 @@ export default function SkinStoreScreen() {
           </Text>
           <Ionicons name="add-circle" size={16} color={colors.primary} style={{ marginLeft: 2 }} />
         </Pressable>
+        )}
       </View>
 
       {successMsg && (
@@ -215,7 +220,7 @@ export default function SkinStoreScreen() {
         />
       )}
 
-      <Modal
+      {COIN_PURCHASES_ENABLED && <Modal
         visible={showCoinModal}
         transparent
         animationType="slide"
@@ -288,7 +293,7 @@ export default function SkinStoreScreen() {
             </Text>
           </Pressable>
         </View>
-      </Modal>
+      </Modal>}
     </View>
   );
 }
@@ -408,6 +413,7 @@ function AiLabTab({
 
   return (
     <View style={{ paddingBottom: 40 }}>
+      {SKIN_AI_ENABLED && (
       <LinearGradient
         colors={["#BF5AF222", "#0A84FF11"]}
         style={styles.aiLabHeader}
@@ -419,7 +425,13 @@ function AiLabTab({
           for you. Free to generate, free to keep.
         </Text>
       </LinearGradient>
+      )}
 
+      {!SKIN_AI_ENABLED ? (
+        <Text style={[styles.aiLabDesc, { color: colors.textSecondary, paddingHorizontal: 20, paddingTop: 8 }]}>
+          AI skin generation isn't available in the beta.
+        </Text>
+      ) : (
       <View style={styles.aiInputSection}>
         <View
           style={[
@@ -487,11 +499,12 @@ function AiLabTab({
           </View>
         )}
       </View>
+      )}
 
-      <View style={styles.sectionHeader}>
+      {SKIN_AI_ENABLED && <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>💡 Try These</Text>
-      </View>
-      <ScrollView
+      </View>}
+      {SKIN_AI_ENABLED && <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 4 }}
@@ -508,7 +521,7 @@ function AiLabTab({
             <Text style={[styles.exampleChipText, { color: colors.text }]}>{ex}</Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </ScrollView>}
 
       {aiSkins.length > 0 && (
         <>
@@ -641,7 +654,7 @@ function SkinCard({
           {skin.name}
         </Text>
         <Text style={styles.skinCardPrice}>
-          {skin.price === 0 ? "Free" : isOwned ? "Owned" : `🪙 ${Math.ceil(skin.price / 10)}`}
+          {skin.price === 0 ? "Free" : isOwned ? "Owned" : !COIN_PURCHASES_ENABLED ? "Coming soon" : `🪙 ${Math.ceil(skin.price / 10)}`}
         </Text>
       </View>
     </Pressable>
@@ -729,12 +742,19 @@ function SkinPreviewModal({
               <Ionicons name="checkmark-circle" size={18} color="#32D74B" />
               <Text style={[styles.activeBtnText, { color: "#32D74B" }]}>Currently Active</Text>
             </View>
-          ) : isOwned ? (
+          ) : isOwned || skin.price === 0 ? (
             <Pressable
               onPress={onApply}
               style={[styles.applyBtn, { backgroundColor: skin.accentColor }]}
             >
               <Text style={styles.applyBtnText}>Apply Skin</Text>
+            </Pressable>
+          ) : !COIN_PURCHASES_ENABLED ? (
+            <Pressable
+              disabled
+              style={[styles.applyBtn, { backgroundColor: colors.surfaceSecondary }]}
+            >
+              <Text style={[styles.applyBtnText, { color: colors.textSecondary }]}>Coming soon</Text>
             </Pressable>
           ) : (
             <Pressable

@@ -25,6 +25,8 @@ build({
     "@/utils/betaFeedback": path.join(mocks, "betaFeedback.ts"),
     "react-native": path.join(mocks, "react-native.ts"),
     "expo-router": path.join(mocks, "expo-router.ts"),
+    "expo-constants": path.join(mocks, "expo-constants.ts"),
+    "expo-in-app-purchases": path.join(mocks, "expo-in-app-purchases.ts"),
   },
 }).then(() => {
   const result = spawnSync(process.execPath, ["--test", output], { stdio: "inherit" });

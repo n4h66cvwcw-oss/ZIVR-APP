@@ -9,6 +9,7 @@ import {
   Animated,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -18,6 +19,7 @@ import {
   View,
   useColorScheme,
 } from "react-native";
+import * as WebBrowser from "expo-web-browser";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Colors from "@/constants/colors";
 import { useProfile } from "@/context/ProfileContext";
@@ -25,7 +27,8 @@ import { useMessaging } from "@/context/MessagingContext";
 import { useServer } from "@/context/ServerContext";
 import { useContactSync } from "@/hooks/useContactSync";
 import { ContactCardWidget } from "@/components/ContactCardWidget";
-import { buildRegistrationOptions } from "@/utils/registration";
+import { buildRegistrationOptions, canSubmitSignup } from "@/utils/registration";
+import { ACCOUNT_AGREEMENT, LEGAL_PAGE_URLS } from "@/utils/legal-links";
 import { recoveryEmailCopy } from "@/utils/recovery-email";
 
 export default function OnboardingScreen() {
@@ -45,6 +48,8 @@ export default function OnboardingScreen() {
   const [username, setUsername] = useState("");
   const [avatarUri, setAvatarUri] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
+  const [ageConfirmed13Plus, setAgeConfirmed13Plus] = useState(false);
+  const [signupNotice, setSignupNotice] = useState<string | null>(null);
   const { recover } = useLocalSearchParams<{ recover?: string | string[] }>();
   const recoverParam = Array.isArray(recover) ? recover[0] : recover;
   const recoverMode = recoverParam === "1" || recoverParam === "true";
@@ -93,10 +98,40 @@ export default function OnboardingScreen() {
     setStep(2);
   }
 
+  function registrationInput(displayName: string, statusMessage?: string) {
+    return buildRegistrationOptions({
+      displayName,
+      username: username.trim() || undefined,
+      phone: phone.trim() || undefined,
+      statusMessage,
+      primaryLanguage: profile.primaryLanguage,
+      ageConfirmed13Plus,
+    });
+  }
+
+  async function openLegalPage(url: string) {
+    try {
+      await WebBrowser.openBrowserAsync(url);
+    } catch {
+      await Linking.openURL(url);
+    }
+  }
+
   async function handleFinish() {
+    if (!canSubmitSignup(ageConfirmed13Plus)) {
+      setSignupNotice("Confirm that you're 13 or older to continue.");
+      return;
+    }
     setSaving(true);
+    setSignupNotice(null);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const displayName = name.trim();
+    const registration = await registerOnServer(registrationInput(displayName, "Hey there! I'm on ZIVR")).catch(() => null);
+    if (registration && "policyMessage" in registration) {
+      setSignupNotice(registration.policyMessage);
+      setSaving(false);
+      return;
+    }
     await updateProfile({
       displayName,
       phone: phone.trim() || undefined,
@@ -104,19 +139,22 @@ export default function OnboardingScreen() {
       avatar: avatarUri,
       onboardingComplete: true,
     });
-    const registration = await registerOnServer(buildRegistrationOptions({
-      displayName,
-      username: username.trim() || undefined,
-      phone: phone.trim() || undefined,
-      statusMessage: "Hey there! I'm on ZIVR",
-      primaryLanguage: profile.primaryLanguage,
-    })).catch(() => null);
     finishOnboarding(registration?.recoveryCode);
   }
 
   async function handleSkip() {
+    if (!canSubmitSignup(ageConfirmed13Plus)) {
+      setSignupNotice("Confirm that you're 13 or older to continue.");
+      return;
+    }
     Haptics.selectionAsync();
+    setSignupNotice(null);
     const displayName = name.trim() || "Me";
+    const registration = await registerOnServer(registrationInput(displayName)).catch(() => null);
+    if (registration && "policyMessage" in registration) {
+      setSignupNotice(registration.policyMessage);
+      return;
+    }
     await updateProfile({
       displayName,
       phone: phone.trim() || undefined,
@@ -124,12 +162,6 @@ export default function OnboardingScreen() {
       avatar: avatarUri,
       onboardingComplete: true,
     });
-    const registration = await registerOnServer(buildRegistrationOptions({
-      displayName,
-      username: username.trim() || undefined,
-      phone: phone.trim() || undefined,
-      primaryLanguage: profile.primaryLanguage,
-    })).catch(() => null);
     finishOnboarding(registration?.recoveryCode);
   }
 
@@ -163,6 +195,11 @@ export default function OnboardingScreen() {
     setSaving(true);
     setRecoveryError(null);
     const user = await recoverServerAccount(recoveryCode);
+    if (user && "policyMessage" in user) {
+      setRecoveryError(user.policyMessage);
+      setSaving(false);
+      return;
+    }
     if (!user) {
       setRecoveryError("That account identifier or recovery code isn't correct.");
       setSaving(false);
@@ -180,6 +217,54 @@ export default function OnboardingScreen() {
     });
     router.replace("/(tabs)");
   }
+
+  const ageAndTerms = (
+    <View style={styles.ageBlock}>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: ageConfirmed13Plus }}
+        accessibilityLabel="I'm 13 or older"
+        onPress={() => {
+          setAgeConfirmed13Plus((value) => !value);
+          setSignupNotice(null);
+        }}
+        style={styles.ageRow}
+      >
+        <Ionicons
+          name={ageConfirmed13Plus ? "checkbox" : "square-outline"}
+          size={22}
+          color={ageConfirmed13Plus ? "#0A84FF" : colors.textSecondary}
+        />
+        <Text style={[styles.ageLabel, { color: colors.text }]}>I'm 13 or older</Text>
+      </Pressable>
+      <Text
+        style={[styles.agreement, { color: colors.textSecondary }]}
+        accessibilityLabel={ACCOUNT_AGREEMENT}
+      >
+        By creating an account you agree to the{" "}
+        <Text
+          accessibilityRole="link"
+          accessibilityLabel="Terms"
+          style={styles.agreementLink}
+          onPress={() => { void openLegalPage(LEGAL_PAGE_URLS.terms); }}
+        >
+          Terms
+        </Text>
+        {" and "}
+        <Text
+          accessibilityRole="link"
+          accessibilityLabel="Privacy Policy"
+          style={styles.agreementLink}
+          onPress={() => { void openLegalPage(LEGAL_PAGE_URLS.privacy); }}
+        >
+          Privacy Policy
+        </Text>
+      </Text>
+      {signupNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.signupNotice}>{signupNotice}</Text>
+      ) : null}
+    </View>
+  );
 
   const isSyncing = status === "requesting" || status === "syncing";
   const syncColor = status === "done" ? "#34C759" : status === "denied" || status === "error" ? "#FF453A" : "#0A84FF";
@@ -382,6 +467,8 @@ export default function OnboardingScreen() {
                   )}
                 </Pressable>
 
+                {ageAndTerms}
+
                 <Pressable
                   onPress={goToStep2}
                   disabled={!name.trim()}
@@ -417,6 +504,8 @@ export default function OnboardingScreen() {
                     statusMessage: "Hey there! I'm on ZIVR",
                   }}
                 />
+
+                {ageAndTerms}
 
                 <Pressable
                   onPress={handleFinish}
@@ -500,4 +589,10 @@ const styles = StyleSheet.create({
   continueBtnText: { fontSize: 17, fontFamily: "Inter_600SemiBold", color: "#fff" },
   skipBtn: { alignItems: "center", paddingVertical: 8 },
   skipText: { fontSize: 14, fontFamily: "Inter_400Regular" },
+  ageBlock: { gap: 10, marginTop: 8 },
+  ageRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  ageLabel: { fontSize: 16, fontFamily: "Inter_500Medium" },
+  agreement: { fontSize: 13, lineHeight: 18, fontFamily: "Inter_400Regular" },
+  agreementLink: { color: "#0A84FF", textDecorationLine: "underline", fontFamily: "Inter_500Medium" },
+  signupNotice: { fontSize: 13, color: "#FF453A", fontFamily: "Inter_400Regular" },
 });

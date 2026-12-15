@@ -5,7 +5,12 @@ export type RegistrationOptions = {
   avatar?: string;
   statusMessage?: string;
   preferredLanguage?: string;
+  ageConfirmed13Plus?: true;
 };
+
+export function canSubmitSignup(ageConfirmed13Plus: boolean): boolean {
+  return ageConfirmed13Plus === true;
+}
 
 export function normalizeRegistrationLanguage(primaryLanguage?: string): string | undefined {
   return primaryLanguage?.trim() || undefined;
@@ -18,6 +23,7 @@ export function buildRegistrationOptions(input: {
   avatar?: string;
   statusMessage?: string;
   primaryLanguage?: string;
+  ageConfirmed13Plus?: boolean;
 }): RegistrationOptions {
   return {
     displayName: input.displayName,
@@ -26,6 +32,7 @@ export function buildRegistrationOptions(input: {
     avatar: input.avatar,
     statusMessage: input.statusMessage,
     preferredLanguage: normalizeRegistrationLanguage(input.primaryLanguage),
+    ...(input.ageConfirmed13Plus === true ? { ageConfirmed13Plus: true as const } : {}),
   };
 }
 
