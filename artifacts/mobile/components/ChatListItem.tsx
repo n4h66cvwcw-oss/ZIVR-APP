@@ -89,7 +89,7 @@ export function ChatListItem({
   const isEncrypted = !!chat.isEncrypted;
 
   const previewText = isEncrypted
-    ? "🔐 Encrypted message"
+    ? "Locked on this device"
     : isLocked
     ? "🔒 Locked chat"
     : chat.lastAudio
