@@ -180,6 +180,8 @@ export type Chat = {
   recoveryEmail?: string;
   passcodeHint?: string;
   isServerChat?: boolean;
+  /** Server flag: a member is a child or has an unknown account type. */
+  hasChildMember?: boolean;
   notificationSound?: string;
   readReceiptsEnabled?: boolean;
   typingEmoji?: string;
@@ -1074,7 +1076,14 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         const merged = [...prev];
         let changed = false;
         for (const sc of serverChats) {
-          if (merged.some((c) => c.id === sc.id)) continue;
+          const existing = merged.find((c) => c.id === sc.id);
+          if (existing) {
+            if (existing.hasChildMember !== (sc.hasChildMember === true)) {
+              existing.hasChildMember = sc.hasChildMember === true;
+              changed = true;
+            }
+            continue;
+          }
           const members = sc.members ?? [];
           const otherMembers = members.filter((m) => m.id !== serverUserId);
           const chatName =
@@ -1092,6 +1101,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             createdAt: sc.lastMessageAt ?? Date.now(),
             unreadCount: 0,
             isServerChat: true,
+            hasChildMember: sc.hasChildMember === true,
           });
           changed = true;
         }
@@ -1971,7 +1981,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       // Auto-translate if the chat has a recipient language set and message is plain text
       let finalText = text;
       let wasTranslated = false;
-      if (text && chat?.recipientLanguage && !audio && !image && !music) {
+      if (text && chat?.recipientLanguage && !chat.hasChildMember && !audio && !image && !music) {
         const sourceLang = profile.primaryLanguage ?? "English";
         if (chat.recipientLanguage.toLowerCase() !== sourceLang.toLowerCase()) {
           try {

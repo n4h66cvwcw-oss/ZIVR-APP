@@ -86,6 +86,8 @@ interface ProfileContextValue {
   profile: ProfileSettings;
   profileLoaded: boolean;
   updateProfile: (updates: Partial<ProfileSettings>) => Promise<void>;
+  /** Drop the on-device profile so onboarding shows again after sign-out or deletion. */
+  resetProfile: () => Promise<void>;
 }
 
 const ProfileContext = createContext<ProfileContextValue | null>(null);
@@ -119,8 +121,13 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
     [profile]
   );
 
+  const resetProfile = useCallback(async () => {
+    setProfile(DEFAULT_SETTINGS);
+    await AsyncStorage.removeItem(STORAGE_KEY);
+  }, []);
+
   return (
-    <ProfileContext.Provider value={{ profile, profileLoaded, updateProfile }}>
+    <ProfileContext.Provider value={{ profile, profileLoaded, updateProfile, resetProfile }}>
       {children}
     </ProfileContext.Provider>
   );
