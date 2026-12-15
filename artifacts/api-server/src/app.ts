@@ -63,7 +63,7 @@ app.get("/privacy", (_req: Request, res: Response) => {
       <p>ZIVR collects the following information to provide its services:</p>
       <ul>
         <li><strong>Profile data:</strong> Display name, username, and optional status message you choose to provide.</li>
-        <li><strong>Messages:</strong> Messages you send and receive. All messages between users on our server are transmitted over encrypted connections. End-to-end encryption (E2E) is available and user-controlled per chat.</li>
+        <li><strong>Messages:</strong> Messages you send and receive. Messages are stored on our servers so they can be delivered across devices. You can lock a chat on a device. That lock applies to message text stored on that device and does not cover the server copy.</li>
         <li><strong>Contacts:</strong> With your permission, we access your device contacts to help you find friends who use ZIVR. We do not store your full contact list on our servers.</li>
         <li><strong>Push notification tokens:</strong> Used solely to deliver message notifications to your device.</li>
         <li><strong>Usage data:</strong> Anonymous data about app performance and crash reports.</li>
@@ -82,8 +82,8 @@ app.get("/privacy", (_req: Request, res: Response) => {
 
     <div class="section">
       <h2>3. Data Storage and Security</h2>
-      <p>Messages are stored on our servers to enable delivery to offline recipients. Locally-locked chats protected by your passcode are hashed and never transmitted in plaintext. End-to-end encrypted chats use AES-256 encryption; decryption keys are generated and stored only on your device.</p>
-      <p>Your data is stored on servers located in the United States. We use industry-standard security practices including TLS encryption for all data in transit.</p>
+      <p>Messages are stored on our servers to enable delivery to offline recipients. A chat passcode is an access lock stored as a hash on the device. You can lock a chat on a device. That lock applies to message text stored on that device and does not cover messages stored on our servers.</p>
+      <p>Your data is stored on servers located in the United States.</p>
     </div>
 
     <div class="section">
@@ -154,7 +154,7 @@ app.get("/support", (_req: Request, res: Response) => {
     <div class="card">
       <h2>Common Questions</h2>
       <p><strong>How do I reset a chat passcode?</strong><br>Go to Chat Settings and use your recovery email to reset the passcode.</p>
-      <p><strong>How does E2E encryption work?</strong><br>End-to-end encryption uses AES-256. Keys are generated on your device and never leave it. Enable it per-chat in Chat Settings.</p>
+      <p><strong>What does locking a chat on this device do?</strong><br>It locks message text stored on that device. It does not cover messages stored on our servers. Set it in Chat Settings.</p>
       <p><strong>How do I delete my account?</strong><br>Email us at support@zivr.app with subject "Delete Account" and your username.</p>
     </div>
   </div>
