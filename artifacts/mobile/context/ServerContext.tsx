@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { AppState, AppStateStatus, Platform } from "react-native";
+import { Alert, AppState, AppStateStatus, Platform } from "react-native";
 import { io, Socket } from "socket.io-client";
 import {
   buildRecoveredAccountUpdate,
@@ -18,6 +18,7 @@ import { useProfile } from "@/context/ProfileContext";
 import { clearCachedLanguageForIdentitySwitch } from "@/utils/language-sync";
 import { mapRecoveryEmailResponse, parseRetryAfterSeconds, type RecoveryEmailOutcome } from "@/utils/recovery-email";
 import { EndpointConfigError, requireConfiguredEndpoints } from "@/utils/endpoint-config";
+import { accountPolicyMessage, isAccountPolicyCode } from "@/utils/account-policy";
 import {
   SESSION_INVALID_MESSAGE,
   pickRehydratedAuthToken,
@@ -67,6 +68,8 @@ export type ServerUser = {
 type RegistrationResult = {
   userId: string;
   recoveryCode?: string;
+} | {
+  policyMessage: string;
 };
 
 export type ServerMessage = {
@@ -228,7 +231,7 @@ interface ServerContextValue {
   acknowledgeRecoveryCode: () => Promise<boolean>;
   replaceRecoveryCode: () => Promise<boolean>;
   registerOnServer: (opts: RegistrationOptions) => Promise<RegistrationResult | null>;
-  recoverServerAccount: (recoveryCode: string) => Promise<ServerUser | null>;
+  recoverServerAccount: (recoveryCode: string) => Promise<ServerUser | { policyMessage: string } | null>;
   /** Public, unauthenticated: ask the server to email a recovery code (never returned to the client). */
   requestRecoveryEmail: (target: { email?: string; phone?: string }) => Promise<RecoveryEmailOutcome>;
   /** Authenticated: GET /users/:id/email — the signed-in user's recovery email, or null. */
@@ -397,6 +400,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   const checkinProgressHandlers = useRef<Set<CheckinProgressHandler>>(new Set());
   const authTokenRef = useRef<string | null>(null);
   const outboxRef = useRef<MessageOutboxEntry[]>([]);
+  const policyHaltRef = useRef(false);
+  const policyNoticeRef = useRef(false);
   const outboxInFlightRef = useRef<Set<string>>(new Set());
   const flushOutboxRef = useRef<() => Promise<void>>(async () => {});
   // Tracks when the socket last disconnected so we can request missed messages on rejoin
@@ -514,6 +519,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (nextState !== "active") return;
+      if (policyHaltRef.current) return;
       const userId = serverUserIdRef.current;
       if (!userId) return;
       const socket = socketRef.current;
@@ -626,7 +632,20 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
    * Send user:join with a catch-up `since`, and re-send if the server never
    * acknowledges. Connected stays false until `user:joined`.
    */
+  function notePolicyHalt(socket: Socket | null, message: string) {
+    policyHaltRef.current = true;
+    if (!policyNoticeRef.current) {
+      policyNoticeRef.current = true;
+      Alert.alert("Account unavailable", message);
+    }
+    if (!socket) return;
+    socket.io.reconnection(false);
+    markNotJoined(message);
+    socket.disconnect();
+  }
+
   function sendUserJoin(socket: Socket, userId: string, reason: string) {
+    if (policyHaltRef.current) return;
     if (!socket.connected || socketRef.current !== socket) return;
     clearJoinTimer();
     const since = computeJoinSince({
@@ -680,6 +699,7 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   }
 
   function connectSocket(userId: string) {
+    if (policyHaltRef.current) return;
     const existing = socketRef.current;
     if (existing && socketUserIdRef.current !== userId) {
       teardownSocket();
@@ -751,9 +771,13 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     });
 
     socket.on("error", (payload: unknown) => {
-      const message = typeof (payload as { message?: unknown } | null)?.message === "string"
-        ? (payload as { message: string }).message
-        : String(payload);
+      const record = payload as { message?: unknown; code?: unknown } | null;
+      const message = typeof record?.message === "string" ? record.message : String(payload);
+      const policy = accountPolicyMessage(record?.code);
+      if (policy) {
+        notePolicyHalt(socket, policy);
+        return;
+      }
       if (isJoinAuthError(payload)) {
         markNotJoined(message);
       } else {
@@ -860,7 +884,12 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
             body: JSON.stringify(buildRecoveredAccountUpdate(opts)),
           });
           if (!res.ok) {
-            const err = await res.json().catch(() => ({})) as { error?: string };
+            const err = await res.json().catch(() => ({})) as { error?: string; code?: string };
+            const policy = accountPolicyMessage(err.code);
+            if (policy) {
+              notePolicyHalt(socketRef.current, policy);
+              return { policyMessage: policy };
+            }
             console.warn("[ServerContext] recovered account update failed:", err.error);
             return null;
           }
@@ -873,7 +902,11 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify(opts),
         });
         if (!res.ok) {
-          const err = await res.json() as { error?: string };
+          const err = await res.json().catch(() => ({})) as { error?: string; code?: string };
+          const policy = accountPolicyMessage(err.code) ?? (err.code === "AGE_CONFIRMATION_REQUIRED"
+            ? "Confirm that you're 13 or older to continue."
+            : null);
+          if (policy) return { policyMessage: policy };
           console.warn("[ServerContext] register failed:", err.error);
           return null;
         }
@@ -883,6 +916,8 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           recoveryCode?: string;
         };
         const userId = data.user.id;
+        policyHaltRef.current = false;
+        policyNoticeRef.current = false;
         if (data.authToken) {
           authTokenRef.current = data.authToken;
           cachedAuthToken = data.authToken;
@@ -903,17 +938,27 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
   );
 
   const recoverServerAccount = useCallback(
-    async (recoveryCode: string): Promise<ServerUser | null> => {
+    async (recoveryCode: string): Promise<ServerUser | { policyMessage: string } | null> => {
       try {
         const res = await fetch(`${getApiBase()}/users/recover`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ recoveryCode: recoveryCode.trim() }),
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({})) as { code?: string };
+          const policy = accountPolicyMessage(body.code);
+          if (policy) {
+            policyHaltRef.current = true;
+            return { policyMessage: policy };
+          }
+          return null;
+        }
         const data = await res.json() as { user?: ServerUser; authToken?: string };
         if (!data.user?.id || !data.authToken) return null;
 
+        policyHaltRef.current = false;
+        policyNoticeRef.current = false;
         await persistServerIdentity(data.user.id, data.authToken);
         setServerUserId(data.user.id);
         serverUserIdRef.current = data.user.id;
@@ -1212,6 +1257,11 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
     }
     const data = await res.json().catch(() => ({})) as { error?: string; code?: string; approval?: string };
     if (res.ok) return { ok: true as const };
+    const policy = accountPolicyMessage(data.code);
+    if (policy) {
+      notePolicyHalt(socketRef.current, policy);
+      return { ok: false as const, error: policy, retryable: false, suppressed: true, code: data.code };
+    }
     const status = data.code || data.approval || "";
     const authFailed = res.status === 401 || status === "auth";
     return {
@@ -1251,14 +1301,17 @@ export function ServerProvider({ children }: { children: React.ReactNode }) {
           persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
           return { ok: true as const };
         }
-        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit"].includes(acked.status);
+        const terminal = acked?.status != null && ["invalid", "not_member", "blocked", "pending", "group_limit", "ACCOUNT_FROZEN", "CHILD_ACCOUNTS_DISABLED"].includes(acked.status);
+        if (acked && isAccountPolicyCode(acked.status)) {
+          notePolicyHalt(socket, accountPolicyMessage(acked.status) ?? "This account is frozen.");
+        }
         if (acked && acked.ok === false && terminal) {
           persistOutbox(entry.ownerUserId, removeOutboxEntry(outboxRef.current, entry.ownerUserId, entry.localId));
           return {
             ok: false as const,
-            error: acked.error ?? "Message not delivered",
+            error: accountPolicyMessage(acked.status) ?? acked.error ?? "Message not delivered",
             retryable: false,
-            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit",
+            suppressed: acked.status === "blocked" || acked.status === "pending" || acked.status === "group_limit" || isAccountPolicyCode(acked.status),
             code: acked.status,
           };
         }

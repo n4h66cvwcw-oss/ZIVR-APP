@@ -33,6 +33,7 @@ import { ContactCardWidget } from "@/components/ContactCardWidget";
 import { EmojiPickerModal } from "@/components/EmojiPickerModal";
 import { NOTIFICATION_SOUNDS, getSoundLabel } from "@/utils/notifications";
 import { LANGUAGES, getLanguageByCode } from "@/utils/languages";
+import { CHILD_ACCOUNTS_ENABLED } from "@/utils/child-accounts";
 
 const GUARD_TYPES: { type: CaptureGuardType; icon: string; label: string }[] = [
   { type: "ai_gradient", icon: "color-palette",    label: "AI Background" },
@@ -445,7 +446,7 @@ export default function ProfileScreen() {
               thumbColor="#fff"
             />
           </View>
-          {isParentMode && (
+          {CHILD_ACCOUNTS_ENABLED && isParentMode && (
             <Pressable
               onPress={() => router.push("/parental-dashboard" as never)}
               style={({ pressed }) => [styles.field, { borderBottomColor: "transparent", opacity: pressed ? 0.7 : 1 }]}
@@ -463,11 +464,13 @@ export default function ProfileScreen() {
               </View>
             </Pressable>
           )}
-          <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
-            {isParentMode
-              ? "Manage child accounts, set screen time, approve contacts, and review AI-flagged content."
-              : "Enable to create monitored child accounts with content filtering and screen time controls."}
-          </Text>
+          {CHILD_ACCOUNTS_ENABLED ? (
+            <Text style={[styles.sectionSubtitle, { color: colors.textSecondary }]}>
+              {isParentMode
+                ? "Manage child accounts, set screen time, approve contacts, and review AI-flagged content."
+                : "Enable to create monitored child accounts with content filtering and screen time controls."}
+            </Text>
+          ) : null}
         </View>
 
         <View style={[styles.section, { backgroundColor: colors.surface }]}>
