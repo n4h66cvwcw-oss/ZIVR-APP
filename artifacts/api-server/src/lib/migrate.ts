@@ -535,19 +535,28 @@ export async function migrate(): Promise<void> {
   await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS banned_at BIGINT`);
   await query(`ALTER TABLE vm_messages ADD COLUMN IF NOT EXISTS deleted_at BIGINT`);
 
-  // Non-CSAM report evidence. These columns are copies, not foreign keys, so
-  // scrubbing or deleting the live message cannot erase what was reported.
-  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS message_text TEXT`);
-  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS media_ref TEXT`);
-  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS sender_snapshot_id UUID`);
-  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS chat_snapshot_id UUID`);
-  await query(`ALTER TABLE content_reports ADD COLUMN IF NOT EXISTS message_created_at BIGINT`);
-
+  // Per-user hold flag. account_disabled = 'legal_hold' freezes sign-in after
+  // a deletion request is refused because a hold is active.
   await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS legal_hold BOOLEAN NOT NULL DEFAULT false`);
+  await query(`ALTER TABLE vm_users ADD COLUMN IF NOT EXISTS account_disabled TEXT`);
+
+  // Active hold rows. No user foreign key and no personal data, so a later
+  // legal purge of the account cannot cascade the hold record away.
+  await query(`
+    CREATE TABLE IF NOT EXISTS legal_holds (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL,
+      active BOOLEAN NOT NULL DEFAULT true,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_legal_holds_user ON legal_holds (user_id) WHERE active`);
 
   // Retention: keep each ledger row for 3 years from deleted_at.
   // This migration does not purge. A later legal runbook deletes expired rows.
   // deleted_by is 'user' for in-app self-delete and 'legal' for a future purge.
+  // status is 'deleted' when the account row was removed, or
+  // 'disabled_legal_hold' when a hold froze the account and left its data.
   await query(`
     CREATE TABLE IF NOT EXISTS vm_account_deletion_ledger (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -555,12 +564,27 @@ export async function migrate(): Promise<void> {
       created_at BIGINT NOT NULL,
       account_type TEXT,
       deleted_at BIGINT NOT NULL,
-      deleted_by TEXT NOT NULL CHECK (deleted_by IN ('user', 'legal'))
+      deleted_by TEXT NOT NULL CHECK (deleted_by IN ('user', 'legal')),
+      status TEXT NOT NULL DEFAULT 'deleted'
+        CHECK (status IN ('deleted', 'disabled_legal_hold'))
     )
   `);
   await query(`
+    ALTER TABLE vm_account_deletion_ledger
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'deleted'
+  `);
+  await query(`
+    ALTER TABLE vm_account_deletion_ledger
+    DROP CONSTRAINT IF EXISTS vm_account_deletion_ledger_status_check
+  `);
+  await query(`
+    ALTER TABLE vm_account_deletion_ledger
+    ADD CONSTRAINT vm_account_deletion_ledger_status_check
+    CHECK (status IN ('deleted', 'disabled_legal_hold'))
+  `);
+  await query(`
     COMMENT ON TABLE vm_account_deletion_ledger IS
-    'Metadata-only account deletion log. Retain each row for 3 years from deleted_at. No name, email, phone, username, or message content. No purge job in this schema.'
+    'Metadata-only account deletion log. Retain each row for 3 years from deleted_at. No name, email, phone, username, or message content. No purge job in this schema. status deleted means the account row was removed; disabled_legal_hold means a hold froze the account and left its data.'
   `);
 
   await ensureModerationRecordsSurviveUserDelete();

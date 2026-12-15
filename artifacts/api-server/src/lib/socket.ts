@@ -22,7 +22,7 @@ import {
 } from "./message-content";
 import { deliverSubProfileMessage, noteHumanCiphertext, notifyChatAgents, rejectAgentMemberSend } from "./agent-delivery";
 import { CANT_MESSAGE_THIS_USER, eitherUserBlocked } from "./blocks";
-import { isUserBanned } from "./moderation";
+import { accountDisabledReason, isUserBanned } from "./moderation";
 import Anthropic from "@anthropic-ai/sdk";
 
 let ioInstance: SocketServer | null = null;
@@ -366,6 +366,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         return;
       }
 
+      if (await accountDisabledReason(userId)) {
+        currentUserId = null;
+        socket.emit("error", { message: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+        socket.disconnect(true);
+        return;
+      }
       if (await isUserBanned(userId)) {
         currentUserId = null;
         socket.emit("error", { message: "This account is suspended." });
@@ -685,6 +691,12 @@ export function attachSocket(httpServer: HttpServer): SocketServer {
         if (!senderId) {
           acknowledge?.({ ok: false, error: "Not authenticated as this sender", status: "auth" });
           socket.emit("error", { message: "Not authenticated as this sender" });
+          return;
+        }
+        if (await accountDisabledReason(senderId)) {
+          acknowledge?.({ ok: false, error: "This account is disabled.", status: "ACCOUNT_FROZEN" });
+          socket.emit("error", { message: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+          socket.disconnect(true);
           return;
         }
         if (await isUserBanned(senderId)) {

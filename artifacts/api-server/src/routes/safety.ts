@@ -14,7 +14,7 @@ const DETAILS_MAX = 2000;
 
 router.post("/reports", async (req, res) => {
   try {
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -240,7 +240,7 @@ router.post("/reports", async (req, res) => {
 
 router.post("/blocks", async (req, res) => {
   try {
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -273,7 +273,7 @@ router.post("/blocks", async (req, res) => {
 
 router.delete("/blocks/:userId", async (req, res) => {
   try {
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;
@@ -295,7 +295,7 @@ router.delete("/blocks/:userId", async (req, res) => {
 
 router.get("/blocks", async (req, res) => {
   try {
-    const authUserId = getAuthUserId(req);
+    const authUserId = await getAuthUserId(req);
     if (!authUserId) {
       res.status(401).json({ error: "Invalid or missing auth token" });
       return;

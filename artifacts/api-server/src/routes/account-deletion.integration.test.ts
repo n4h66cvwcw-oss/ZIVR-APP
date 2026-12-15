@@ -203,6 +203,45 @@ test("delete scrubs messages and media, drops agents, credentials, and calendar 
   const unauthenticatedFind = await api("GET", `/users/find?username=${encodeURIComponent(username)}`, null);
   assert.equal(unauthenticatedFind.status, 401);
 
+  const groupMessage = await queryOne<{ id: string }>(
+    `SELECT id FROM vm_messages WHERE chat_id = $1 AND text = 'group secret'`,
+    [group.id],
+  );
+  assert.ok(groupMessage);
+  const filed = await api("POST", "/reports", signToken(otherId), {
+    reportedUserId: userId,
+    messageId: groupMessage.id,
+    reason: "spam",
+    details: "keep the snapshot",
+  });
+  assert.equal(filed.status, 201);
+  const filedBody = await filed.json() as { report: { id: string } };
+  // #27 owns this table. Create it here only when that head has not landed yet.
+  await query(`
+    CREATE TABLE IF NOT EXISTS content_report_snapshots (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      report_id UUID,
+      body TEXT,
+      media_ref TEXT,
+      sender_id UUID,
+      chat_id UUID,
+      message_created_at BIGINT,
+      snapshot_at BIGINT NOT NULL
+    )
+  `);
+  await query(
+    `INSERT INTO content_report_snapshots
+       (report_id, body, media_ref, sender_id, chat_id, message_created_at, snapshot_at)
+     VALUES ($1, 'group secret', 'data:image/png;base64,CCCC', $2, $3, $4, $4)`,
+    [filedBody.report.id, userId, group.id, Date.now()],
+  );
+
+  const before = await queryOne<{ created_at: string | number; account_type: string; display_name: string }>(
+    `SELECT created_at, account_type, display_name FROM vm_users WHERE id = $1`,
+    [userId],
+  );
+  assert.ok(before);
+
   const token = signToken(userId);
   const response = await deleteAccount(userId, token, { confirmation: "DELETE", recoveryCode: code });
   assert.equal(response.status, 204);
@@ -246,6 +285,101 @@ test("delete scrubs messages and media, drops agents, credentials, and calendar 
   assert.equal(verifyToken(token), userId);
   assert.equal((await api("PATCH", `/users/${userId}`, token, { displayName: "ghost" })).status, 401);
   assert.equal((await deleteAccount(userId, token, { confirmation: "DELETE", recoveryCode: code })).status, 401);
+
+  const ledger = await queryOne<{
+    user_id: string;
+    created_at: string | number;
+    account_type: string | null;
+    deleted_by: string;
+    status: string;
+    row: string;
+  }>(
+    `SELECT user_id, created_at, account_type, deleted_by, status, row_to_json(l)::text AS row
+       FROM vm_account_deletion_ledger l
+      WHERE user_id = $1 AND account_type IS DISTINCT FROM 'agent'`,
+    [userId],
+  );
+  assert.equal(ledger?.deleted_by, "user");
+  assert.equal(ledger?.status, "deleted");
+  assert.equal(ledger?.user_id, userId);
+  assert.equal(Number(ledger?.created_at), Number(before.created_at));
+  assert.equal(ledger?.account_type, before.account_type);
+  assert.equal(ledger?.row.includes(email), false);
+  assert.equal(ledger?.row.includes(username), false);
+  assert.equal(ledger?.row.includes(phone), false);
+  assert.equal(ledger?.row.includes(before.display_name), false);
+  assert.equal(ledger?.row.includes("group secret"), false);
+  assert.equal(ledger?.row.includes("photo secret"), false);
+  const ledgerColumns = await query<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'vm_account_deletion_ledger'`,
+  );
+  assert.deepEqual(ledgerColumns.map((column) => column.column_name).sort(), [
+    "account_type",
+    "created_at",
+    "deleted_at",
+    "deleted_by",
+    "id",
+    "status",
+    "user_id",
+  ]);
+
+  const snapshot = await queryOne<{ body: string; sender_id: string; media_ref: string }>(
+    `SELECT body, sender_id, media_ref FROM content_report_snapshots WHERE report_id = $1`,
+    [filedBody.report.id],
+  );
+  assert.equal(snapshot?.body, "group secret");
+  assert.equal(snapshot?.sender_id, userId);
+  assert.equal(snapshot?.media_ref, "data:image/png;base64,CCCC");
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM content_reports WHERE id = $1`, [filedBody.report.id]), 1);
+  assert.equal(await count(
+    `SELECT COUNT(*)::int AS n FROM vm_messages WHERE chat_id = $1 AND text = 'group secret'`,
+    [group.id],
+  ), 0);
+});
+
+test("an active legal hold freezes the account and leaves its data", async () => {
+  const code = `hold-${crypto.randomUUID()}`;
+  const email = `${crypto.randomUUID()}@example.com`;
+  const userId = await createUser("held", { recoveryCode: code, email });
+  await query(
+    `INSERT INTO vm_chat_backups (user_id, local_chat_id, chat_name, encrypted_data)
+     VALUES ($1, 'held-backup', 'Held', 'cipher-held')`,
+    [userId],
+  );
+  await query(`UPDATE vm_users SET legal_hold = true WHERE id = $1`, [userId]);
+  const held = await deleteAccount(userId, signToken(userId), { confirmation: "DELETE", recoveryCode: code });
+  assert.equal(held.status, 409);
+  const heldBody = await held.json() as { code?: string; status?: string };
+  assert.equal(heldBody.code, "LEGAL_HOLD");
+  assert.equal(heldBody.status, "disabled_legal_hold");
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_users WHERE id = $1`, [userId]), 1);
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_chat_backups WHERE encrypted_data = 'cipher-held'`), 1);
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_users WHERE lower(email) = lower($1)`, [email]), 1);
+  const ledger = await queryOne<{ status: string; deleted_by: string; row: string }>(
+    `SELECT status, deleted_by, row_to_json(l)::text AS row
+       FROM vm_account_deletion_ledger l WHERE user_id = $1`,
+    [userId],
+  );
+  assert.equal(ledger?.status, "disabled_legal_hold");
+  assert.equal(ledger?.deleted_by, "user");
+  assert.equal(ledger?.row.includes(email), false);
+  const frozen = await api("PATCH", `/users/${userId}`, signToken(userId), { displayName: "still here" });
+  assert.equal(frozen.status, 403);
+  assert.equal(((await frozen.json()) as { code?: string }).code, "ACCOUNT_FROZEN");
+  const recovered = await api("POST", "/users/recover", null, { recoveryCode: code });
+  assert.equal(recovered.status, 403);
+  assert.equal(((await recovered.json()) as { code?: string }).code, "ACCOUNT_FROZEN");
+
+  const byRow = await createUser("held-row", { recoveryCode: `row-${code}` });
+  await query(
+    `INSERT INTO legal_holds (user_id, active, created_at) VALUES ($1, true, $2)`,
+    [byRow, Date.now()],
+  );
+  const rowHold = await deleteAccount(byRow, signToken(byRow), { confirmation: "DELETE", recoveryCode: `row-${code}` });
+  assert.equal(rowHold.status, 409);
+  assert.equal(((await rowHold.json()) as { code?: string; status?: string }).status, "disabled_legal_hold");
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_users WHERE id = $1`, [byRow]), 1);
 });
 
 test("only the owner can delete, and a bad confirmation leaves the account", async () => {
@@ -259,15 +393,11 @@ test("only the owner can delete, and a bad confirmation leaves the account", asy
   assert.equal((await api("GET", `/users/${userId}`, signToken(otherId))).status, 200);
 });
 
-test("linked children 409 until the explicit flag, then the whole family is deleted", async () => {
+test("child deletion is refused and a parent with children cannot self-delete", async () => {
   const code = `code-${crypto.randomUUID()}`;
   const parentId = await createUser("parent", { recoveryCode: code, accountType: "parent" });
   const childId = await createUser("kid", { accountType: "child" });
-  const grandchildId = await createUser("grand", { accountType: "child" });
-  await query(
-    `INSERT INTO vm_parent_child (parent_id, child_id) VALUES ($1, $2), ($2, $3)`,
-    [parentId, childId, grandchildId],
-  );
+  await query(`INSERT INTO vm_parent_child (parent_id, child_id) VALUES ($1, $2)`, [parentId, childId]);
   const childChat = await queryOne<{ id: string }>(
     `INSERT INTO vm_chats (type, created_by) VALUES ('direct', $1) RETURNING id`,
     [childId],
@@ -279,31 +409,35 @@ test("linked children 409 until the explicit flag, then the whole family is dele
     [childChat.id, childId, Date.now()],
   );
 
-  const missing = await deleteAccount(parentId, signToken(parentId), { confirmation: "DELETE", recoveryCode: code });
-  assert.equal(missing.status, 409);
-  const body = await missing.json() as { children?: Array<{ id: string }> };
-  assert.ok(body.children?.some((child) => child.id === childId));
-  assert.equal((await api("GET", `/users/${childId}`, signToken(parentId))).status, 200);
-  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_messages WHERE text = 'child secret'`), 1);
-
-  const asString = await deleteAccount(parentId, signToken(parentId), {
+  const blocked = await deleteAccount(parentId, signToken(parentId), {
     confirmation: "DELETE",
     recoveryCode: code,
-    deleteChildAccounts: "true" as unknown as true,
   });
-  assert.equal(asString.status, 409);
+  assert.equal(blocked.status, 409);
+  assert.equal(((await blocked.json()) as { code?: string }).code, "CHILD_DELETION_DISABLED");
 
-  const removed = await deleteAccount(parentId, signToken(parentId), {
+  const flagged = await deleteAccount(parentId, signToken(parentId), {
     confirmation: "DELETE",
     recoveryCode: code,
     deleteChildAccounts: true,
   });
-  assert.equal(removed.status, 204);
-  const witness = await createUser("witness");
-  assert.equal((await api("GET", `/users/${parentId}`, signToken(witness))).status, 404);
-  assert.equal((await api("GET", `/users/${childId}`, signToken(witness))).status, 404);
-  assert.equal((await api("GET", `/users/${grandchildId}`, signToken(witness))).status, 404);
-  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_messages WHERE text = 'child secret'`), 0);
+  assert.equal(flagged.status, 409);
+  assert.equal(((await flagged.json()) as { code?: string }).code, "CHILD_DELETION_DISABLED");
+
+  assert.equal((await api("GET", `/users/${parentId}`, signToken(childId))).status, 200);
+  assert.equal((await api("GET", `/users/${childId}`, signToken(parentId))).status, 200);
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_messages WHERE text = 'child secret'`), 1);
+  assert.equal(await count(`SELECT COUNT(*)::int AS n FROM vm_account_deletion_ledger WHERE user_id = $1`, [parentId]), 0);
+
+  const alone = await createUser("no-kids", { recoveryCode: `solo-${code}` });
+  const refusedFlag = await deleteAccount(alone, signToken(alone), {
+    confirmation: "DELETE",
+    recoveryCode: `solo-${code}`,
+    deleteChildAccounts: true,
+  });
+  assert.equal(refusedFlag.status, 409);
+  assert.equal(((await refusedFlag.json()) as { code?: string }).code, "CHILD_DELETION_DISABLED");
+  assert.equal((await api("GET", `/users/${alone}`, signToken(parentId))).status, 200);
 });
 
 test("content_reports and csam_evidence survive with user ids nulled and snapshots kept", async () => {

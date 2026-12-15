@@ -183,6 +183,14 @@ router.post("/recover", async (req, res) => {
       res.status(401).json({ error: "Invalid recovery credentials" });
       return;
     }
+    const disabled = await queryOne<{ account_disabled: string | null }>(
+      `SELECT account_disabled FROM vm_users WHERE id = $1`,
+      [user.id],
+    );
+    if (disabled?.account_disabled) {
+      res.status(403).json({ error: "This account is disabled.", code: "ACCOUNT_FROZEN" });
+      return;
+    }
 
     res.json({ user, authToken: signToken(user.id) });
   } catch (err) {
@@ -312,7 +320,9 @@ router.patch("/:id", async (req, res) => {
  * Hard-delete the signed-in user's own account.
  * Requires the caller's token plus typed DELETE (or their username).
  * A recovery code is required when the account has one.
- * Linked child accounts 409 unless deleteChildAccounts is true.
+ * A legal hold returns 409 LEGAL_HOLD. Child-account deletion is refused
+ * with 409 CHILD_DELETION_DISABLED, and a parent who still has children
+ * cannot delete their own account.
  */
 router.delete("/:id", async (req, res) => {
   try {
@@ -336,6 +346,8 @@ router.delete("/:id", async (req, res) => {
     if (!result.ok) {
       res.status(result.status).json({
         error: result.error,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.outcome ? { status: result.outcome } : {}),
         ...(result.children ? { children: result.children } : {}),
       });
       return;

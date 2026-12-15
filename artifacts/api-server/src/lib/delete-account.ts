@@ -14,17 +14,12 @@ import { hashRecoveryCode } from "./recovery-code";
  * We do not detach-and-notify. A detached child would keep personal data on
  * the server, and nothing in this flow would delete it afterwards.
  *
- * We do not silently delete children either. They are separate people.
- * If this user is a parent and the body does not set `deleteChildAccounts`
- * to true, the handler returns 409 with the children's names and the
- * transaction rolls back. The app has to show those names and send the flag
- * only after an extra confirm.
- *
- * When the flag is true, each child (and their own children, if any) is
- * hard-deleted with the same scrub inside this transaction, then the parent
- * row is removed. The parent's typed confirmation is the authorization for
- * that explicit choice. A child deleting their own account does not delete
- * the parent; the link row disappears with the child.
+ * Beta rule: child cascade deletion is refused. `deleteChildAccounts: true`
+ * returns 409 CHILD_DELETION_DISABLED and writes nothing. A parent who still
+ * has linked children cannot delete their own account, with the same code.
+ * Under-13 purge is a later legal process, after a snapshot. A child deleting
+ * their own account does not delete the parent; the link row disappears with
+ * the child.
  *
  * Agent sub-profiles (`account_type = 'agent'` and `owner_user_id`, when that
  * column exists on a later branch) are the owner's bots, not separate people.
@@ -41,7 +36,9 @@ const GROUP_MESSAGE_TOMBSTONE = "";
  * retargeted to ON DELETE SET NULL. The row is never deleted.
  * `csam_evidence` snapshot columns (`message_id`, `chat_id`, `sender_id`,
  * `body`, `media_ref`) have no user foreign key and are left as stored.
- * `user_blocks` is intentionally absent and cascades away with the account.
+ * `content_report_snapshots` (added on PR #27) is the same: never deleted
+ * and never scrubbed. `user_blocks` is intentionally absent and cascades
+ * away with the account.
  * This delete pairs with PR #27: that branch is moving `content_reports`
  * user foreign keys to nullable ON DELETE SET NULL, which matches the
  * retarget here.
@@ -51,6 +48,7 @@ const PRESERVED_TABLES = [
   "csam_reports",
   "ncmec_reports",
   "csam_evidence",
+  "content_report_snapshots",
   "evidence_holds",
   "legal_holds",
 ] as const;
@@ -70,7 +68,21 @@ export type DeleteAccountInput = {
 
 export type DeleteAccountResult =
   | { ok: true }
-  | { ok: false; status: 400 | 401 | 404 | 409; error: string; children?: ChildSummary[] };
+  | {
+      ok: false;
+      status: 400 | 401 | 404 | 409;
+      error: string;
+      code?: "LEGAL_HOLD" | "CHILD_DELETION_DISABLED";
+      /** Set when a hold froze the account instead of deleting it. The transaction commits. */
+      outcome?: "disabled_legal_hold";
+      children?: ChildSummary[];
+    };
+
+/**
+ * Legal hold response. HTTP 409, code LEGAL_HOLD, body status
+ * disabled_legal_hold. The account is frozen and its data stays.
+ */
+export const LEGAL_HOLD_STATUS = "disabled_legal_hold";
 
 type DeleteFailure = Extract<DeleteAccountResult, { ok: false }>;
 
@@ -404,6 +416,42 @@ async function ownedAgentIds(client: PoolClient, userId: string): Promise<string
   return result.rows.map((row) => row.id);
 }
 
+async function accountOnLegalHold(
+  client: PoolClient,
+  userId: string,
+  flag: boolean,
+): Promise<boolean> {
+  if (flag) return true;
+  const holds = await client.query(
+    `SELECT 1 FROM legal_holds WHERE user_id = $1 AND active = true LIMIT 1`,
+    [userId],
+  );
+  if ((holds.rowCount ?? 0) > 0) return true;
+  if (!(await tableExists(client, "evidence_holds"))) return false;
+  if (!(await columnExists(client, "evidence_holds", "user_id"))) return false;
+  const evidence = await client.query(
+    `SELECT 1 FROM evidence_holds WHERE user_id = $1 LIMIT 1`,
+    [userId],
+  );
+  return (evidence.rowCount ?? 0) > 0;
+}
+
+async function freezeForLegalHold(
+  client: PoolClient,
+  user: { id: string; account_type: string | null; created_at: string | number | null },
+): Promise<void> {
+  await client.query(
+    `UPDATE vm_users SET account_disabled = 'legal_hold' WHERE id = $1`,
+    [user.id],
+  );
+  await client.query(
+    `INSERT INTO vm_account_deletion_ledger
+       (user_id, created_at, account_type, deleted_at, deleted_by, status)
+     VALUES ($1, $2, $3, $4, 'user', 'disabled_legal_hold')`,
+    [user.id, Number(user.created_at ?? Date.now()), user.account_type, Date.now()],
+  );
+}
+
 async function deleteUserInTransaction(
   client: PoolClient,
   userId: string,
@@ -416,8 +464,11 @@ async function deleteUserInTransaction(
     id: string;
     username: string | null;
     recovery_code_hash: string | null;
+    account_type: string | null;
+    created_at: string | number | null;
+    legal_hold: boolean;
   }>(
-    `SELECT id, username, recovery_code_hash
+    `SELECT id, username, recovery_code_hash, account_type, created_at, legal_hold
        FROM vm_users
       WHERE id = $1
       FOR UPDATE`,
@@ -429,6 +480,7 @@ async function deleteUserInTransaction(
     return { ok: false, status: 404, error: "User not found" };
   }
 
+  const children = await linkedChildren(client, userId);
   if (!ctx.authorizedByOwner) {
     const confirmation = typeof ctx.confirmation === "string" ? ctx.confirmation.trim() : "";
     const confirmed = confirmation === DELETE_CONFIRMATION
@@ -442,14 +494,27 @@ async function deleteUserInTransaction(
         return { ok: false, status: 401, error: "Invalid recovery code" };
       }
     }
+    // Hold wins over child refusal: freeze this account, leave every row, commit.
+    if (await accountOnLegalHold(client, userId, user.legal_hold === true)) {
+      await freezeForLegalHold(client, user);
+      return {
+        ok: false,
+        status: 409,
+        code: "LEGAL_HOLD",
+        outcome: LEGAL_HOLD_STATUS,
+        error: "Account deletion is on legal hold. The account is disabled and was not deleted.",
+      };
+    }
   }
-
-  const children = await linkedChildren(client, userId);
-  if (children.length > 0 && !ctx.deleteChildAccounts) {
+  // Beta: never delete child accounts, and a parent who still has children
+  // cannot delete their own account. Agent sub-profiles are not children.
+  if ((!ctx.authorizedByOwner && (ctx.deleteChildAccounts || children.length > 0))
+    || (ctx.authorizedByOwner && children.length > 0)) {
     return {
       ok: false,
       status: 409,
-      error: "This account has linked child accounts. Confirm deletion of those accounts to continue.",
+      code: "CHILD_DELETION_DISABLED",
+      error: "Deleting child accounts is disabled. A parent with linked child accounts cannot delete their account yet.",
       children,
     };
   }
@@ -457,19 +522,10 @@ async function deleteUserInTransaction(
   for (const agentId of await ownedAgentIds(client, userId)) {
     const agentResult = await deleteUserInTransaction(client, agentId, {
       ...ctx,
-      deleteChildAccounts: true,
+      deleteChildAccounts: false,
       authorizedByOwner: true,
     });
     if (!agentResult.ok) return agentResult;
-  }
-
-  for (const child of children) {
-    const childResult = await deleteUserInTransaction(client, child.id, {
-      ...ctx,
-      deleteChildAccounts: true,
-      authorizedByOwner: true,
-    });
-    if (!childResult.ok) return childResult;
   }
 
   await scrubMessages(client, userId);
@@ -480,6 +536,14 @@ async function deleteUserInTransaction(
   // vm_users row is removed:
   //   POST https://appleid.apple.com/auth/revoke
   // There is nothing to revoke today.
+
+  // Metadata only. deleted_by 'legal' is reserved for a later purge runbook.
+  await client.query(
+    `INSERT INTO vm_account_deletion_ledger
+       (user_id, created_at, account_type, deleted_at, deleted_by, status)
+     VALUES ($1, $2, $3, $4, 'user', 'deleted')`,
+    [userId, Number(user.created_at ?? Date.now()), user.account_type, Date.now()],
+  );
 
   await client.query(`DELETE FROM vm_users WHERE id = $1`, [userId]);
   return { ok: true };
@@ -495,7 +559,7 @@ export async function deleteUserAccount(input: DeleteAccountInput): Promise<Dele
         authorizedByOwner: false,
         seen: new Set(),
       });
-      if (!result.ok) throw new DeleteAccountAbort(result);
+      if (!result.ok && result.outcome !== LEGAL_HOLD_STATUS) throw new DeleteAccountAbort(result);
       return result;
     });
   } catch (error) {
